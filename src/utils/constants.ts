@@ -1,1 +1,1 @@
-export const IS_BOOKING_CLOSED = true;
+export const IS_BOOKING_CLOSED = false;
