@@ -9,7 +9,8 @@ export function useRealTimeSections() {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
 
-    // Run cleanup on mount (lazy cleanup)
+    // Ask the server to release expired holds (a server action: the browser itself
+    // never writes to Firestore). /api/cron/cleanup can also run it on a schedule.
     useEffect(() => {
         releaseExpiredLocks().catch(console.error);
     }, []);
@@ -17,6 +18,7 @@ export function useRealTimeSections() {
     useEffect(() => {
         const q = query(collection(db, 'sections'), orderBy('name'));
 
+        // Read-only live listener: `sections` holds only each tent's id and status.
         const unsubscribe = onSnapshot(q, (snapshot) => {
             const data = snapshot.docs.map(doc => ({
                 id: doc.id,

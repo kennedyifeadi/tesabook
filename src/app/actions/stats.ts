@@ -1,9 +1,9 @@
 'use server';
 
-import { db } from '@/lib/firebase';
+import { adminDb } from '@/lib/firebaseAdmin';
 import { requireAdmin } from '@/lib/adminAuth';
-import { collection, getDocs } from 'firebase/firestore';
-import { Venue } from '@/types/venue';
+import { loadAdminVenues } from '@/lib/adminData';
+import type { Venue } from '@/types/venue';
 
 interface BookingStats {
     totalTents: number;
@@ -22,13 +22,10 @@ export async function getBookingStats(): Promise<{ success: boolean; stats: Book
     const allVenues: Venue[] = [];
 
     try {
-        const sectionsRef = collection(db, 'sections');
-        const snapshot = await getDocs(sectionsRef);
-
-        snapshot.docs.forEach((doc) => {
-            const venue = doc.data() as Venue;
+        // Public stations joined on the server with holds and bookings (src/lib/adminData.ts).
+        // Admin-only data: sent to the authenticated dashboard, never stored publicly.
+        for (const venue of await loadAdminVenues(adminDb())) {
             allVenues.push(venue);
-
             const stations = venue.stations || [];
 
             stations.forEach((station) => {
@@ -44,7 +41,7 @@ export async function getBookingStats(): Promise<{ success: boolean; stats: Book
                     }
                 }
             });
-        });
+        }
 
         return {
             success: true,
@@ -57,7 +54,7 @@ export async function getBookingStats(): Promise<{ success: boolean; stats: Book
         };
 
     } catch (error) {
-        console.error("Error fetching booking stats:", error);
+        console.error("Error fetching booking stats:", error instanceof Error ? error.message : error);
         // Return zeros on error to avoid breaking the UI
         return {
             success: false,

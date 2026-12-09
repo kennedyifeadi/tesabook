@@ -3,10 +3,12 @@
 //
 // Deliberately NOT a 'use server' file: everything exported from one of those
 // becomes a public endpoint. Call these from server actions and route handlers.
+// Firestore access goes through the Admin SDK (src/lib/firebaseAdmin.ts).
 
-import { db } from '@/lib/firebase';
-import { collection, doc, getDoc, getDocs, query, runTransaction, where } from 'firebase/firestore';
-import type { BookingRecord, Venue } from '@/types/venue';
+import 'server-only';
+import { adminDb } from '@/lib/firebaseAdmin';
+import { readVenuesInTx, writeVenueInTx } from '@/lib/venueStore';
+import type { BookingRecord } from '@/types/venue';
 import { sendNeedsAttentionNotice, sendReceipt } from '@/lib/email';
 import { LOCK_TIMEOUT_MS } from '@/utils/constants';
 import {
@@ -85,29 +87,25 @@ type Planner = (booking: BookingRecord, venues: Record<string, VenueState | unde
  * Returns the plan, or null if the booking does not exist.
  */
 async function applyInTransaction(paymentReference: string, planner: Planner): Promise<{ plan: Plan; venueNames: Record<string, string> } | null> {
-    const bookingRef = doc(db, BOOKINGS_COLLECTION, paymentReference);
+    const db = adminDb();
+    const bookingRef = db.collection(BOOKINGS_COLLECTION).doc(paymentReference);
 
-    return runTransaction(db, async tx => {
+    return db.runTransaction(async tx => {
         const snap = await tx.get(bookingRef);
-        if (!snap.exists()) return null;
+        if (!snap.exists) return null;
         const booking = snap.data() as BookingRecord;
 
         // All reads before any write.
-        const venues: Record<string, VenueState | undefined> = {};
+        const venues: Record<string, VenueState | undefined> = await readVenuesInTx(db, tx, slugsOf(booking));
         const venueNames: Record<string, string> = {};
-        for (const slug of slugsOf(booking)) {
-            const vSnap = await tx.get(doc(db, 'sections', slug));
-            if (vSnap.exists()) {
-                const v = vSnap.data() as Venue;
-                venues[slug] = { name: v.name, stations: v.stations || [] };
-                venueNames[slug] = v.name;
-            }
+        for (const [slug, venue] of Object.entries(venues)) {
+            if (venue) venueNames[slug] = venue.name;
         }
 
         const plan = planner(booking, venues, Date.now());
 
         for (const [slug, stations] of Object.entries(plan.venueUpdates)) {
-            tx.update(doc(db, 'sections', slug), { stations });
+            writeVenueInTx(db, tx, slug, stations);
         }
         if (plan.bookingUpdate) {
             tx.update(bookingRef, plan.bookingUpdate);
@@ -173,10 +171,11 @@ async function sendPlannedEmail(plan: Plan, venueNames: Record<string, string>):
     if (!ok) {
         // Clear the guard only if nobody else has claimed it since.
         try {
-            await runTransaction(db, async tx => {
-                const ref = doc(db, BOOKINGS_COLLECTION, b.paymentReference);
+            const db = adminDb();
+            await db.runTransaction(async tx => {
+                const ref = db.collection(BOOKINGS_COLLECTION).doc(b.paymentReference);
                 const snap = await tx.get(ref);
-                if (snap.exists() && (snap.data() as BookingRecord).receiptSentAt === claimedAt) {
+                if (snap.exists && (snap.data() as BookingRecord).receiptSentAt === claimedAt) {
                     tx.update(ref, { receiptSentAt: null, updatedAt: Date.now() });
                 }
             });
@@ -203,8 +202,8 @@ export async function confirmPayment(
     via: 'callback' | 'webhook' | 'cleanup',
     hintTransactionRef?: string | null
 ): Promise<PaymentStatusView> {
-    const snap = await getDoc(doc(db, BOOKINGS_COLLECTION, paymentReference));
-    if (!snap.exists()) {
+    const snap = await adminDb().collection(BOOKINGS_COLLECTION).doc(paymentReference).get();
+    if (!snap.exists) {
         return { found: false, status: 'not_found', paymentReference, stations: [], unassignedStations: [] };
     }
     const booking = snap.data() as BookingRecord;
@@ -256,7 +255,7 @@ const MAX_EXPIRIES_PER_RUN = 10;
  */
 export async function expireStaleBookings(): Promise<{ checked: number; expired: number }> {
     const now = Date.now();
-    const pending = await getDocs(query(collection(db, BOOKINGS_COLLECTION), where('status', '==', 'pending')));
+    const pending = await adminDb().collection(BOOKINGS_COLLECTION).where('status', '==', 'pending').get();
     const stale = pending.docs
         .map(d => d.data() as BookingRecord)
         .filter(b => now - b.createdAt > LOCK_TIMEOUT_MS)

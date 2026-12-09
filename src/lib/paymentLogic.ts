@@ -16,7 +16,7 @@
 //   'success', 'failed' or 'pending'. Anything else is treated as "not decided yet".
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import type { BookingRecord, Station } from '@/types/venue';
+import type { BookedBy, BookingRecord, Station } from '@/types/venue';
 import { LOCK_TIMEOUT_MS } from '@/utils/constants';
 
 export const BOOKING_CURRENCY = 'NGN';
@@ -166,8 +166,11 @@ export function splitStationKey(key: string): { slug: string; stationId: string 
     return { slug: key.slice(0, i), stationId: key.slice(i + 2) };
 }
 
-/** Same shape the admin dashboard and the booking-limit check already read. */
-export function bookedByFromBooking(booking: BookingRecord): NonNullable<Station['bookedBy']> {
+/**
+ * The personal details the admin dashboard shows for a booked station. Built on
+ * the server from bookings/{ref}; never stored on the public station.
+ */
+export function bookedByFromBooking(booking: BookingRecord): BookedBy {
     const perTent = booking.stations.length > 0 ? booking.fees.tents / booking.stations.length : 0;
     return {
         email: booking.email,
@@ -299,7 +302,6 @@ export function planOutcome(
         }
 
         case 'paid': {
-            const bookedBy = bookedByFromBooking(booking);
             const bySlug = groupBySlug(booking.stations);
             const venueUpdates: Record<string, Station[]> = {};
             const booked: string[] = [];
@@ -323,7 +325,7 @@ export function planOutcome(
                         // Still ours, or released by cleanup and still free: book it.
                         changed = true;
                         booked.push(`${slug}::${s.id}`);
-                        const station: Station = { id: s.id, status: 'booked', bookedBy, paymentReference: booking.paymentReference };
+                        const station: Station = { id: s.id, status: 'booked', paymentReference: booking.paymentReference };
                         if (typeof s.lockedAt === 'number') station.lockedAt = s.lockedAt;
                         return station;
                     }
