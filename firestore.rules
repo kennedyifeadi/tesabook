@@ -1,0 +1,18 @@
+rules_version = '2';
+
+// Browsers may only read public availability. Every write, and every read of
+// personal or payment data (bookings, stationHolds), goes through the server's
+// Admin SDK (src/lib/firebaseAdmin.ts), which these rules do not apply to.
+// Publish in the Firebase console (Firestore Database → Rules) or with
+// `firebase deploy --only firestore:rules`.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /sections/{sectionId} {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

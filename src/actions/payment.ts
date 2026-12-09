@@ -1,8 +1,8 @@
 'use server';
 
-import { db } from '@/lib/firebase';
-import { collection, getDocs, doc, runTransaction, updateDoc } from 'firebase/firestore';
-import { BookingRecord, Station, Venue } from '@/types/venue';
+import { adminDb } from '@/lib/firebaseAdmin';
+import { readVenuesInTx, writeVenueInTx } from '@/lib/venueStore';
+import { BookingRecord, Station } from '@/types/venue';
 import { checkBookingLimit, MAX_TENTS_PER_PERSON, normalizeEmail, normalizeMatric } from '@/lib/bookingLimit';
 import {
     BOOKINGS_COLLECTION,
@@ -12,7 +12,6 @@ import {
     type PaymentStatusView,
 } from '@/lib/paymentConfirm';
 import {
-    bookedByFromBooking,
     BOOKING_CURRENCY,
     isSaneEmail,
     MAX_EXTRAS,
@@ -120,18 +119,26 @@ export async function initiateBooking(formData: FormData, requestedStations: str
 
     // --- Lock the stations and save the booking record, atomically ---
     try {
-        // The web SDK's transaction.get() takes document refs only, so list the venue IDs first.
-        const sectionIds = (await getDocs(collection(db, 'sections'))).docs.map(d => d.id);
+        const db = adminDb();
+        const bookings = db.collection(BOOKINGS_COLLECTION);
 
-        await runTransaction(db, async (transaction) => {
+        const bySlug: { [slug: string]: string[] } = {};
+        selectedStations.forEach(id => {
+            const [slug, stationId] = id.split('::');
+            (bySlug[slug] ??= []).push(stationId);
+        });
+
+        await db.runTransaction(async (transaction) => {
             // Every read happens before any write (Firestore requires it).
-            const sectionSnaps = await Promise.all(sectionIds.map(id => transaction.get(doc(db, 'sections', id))));
-            const venues = new Map<string, Venue>();
-            sectionSnaps.forEach(s => { if (s.exists()) venues.set(s.id, s.data() as Venue); });
+            // This person's bookings, by email and by matric number. Reading them in the
+            // transaction means a second booking for the same person can't slip past the limit.
+            const byEmail = await transaction.get(bookings.where('email', '==', email));
+            const byMatric = await transaction.get(bookings.where('matricNumber', '==', matricNumber));
+            const venues = await readVenuesInTx(db, transaction, Object.keys(bySlug));
 
             // Booking limit (src/lib/bookingLimit.ts), counted in the same transaction as the lock.
             const limit = checkBookingLimit(
-                Array.from(venues.values()).map(v => v.stations || []),
+                [...byEmail.docs, ...byMatric.docs].map(d => d.data() as BookingRecord),
                 email,
                 matricNumber,
                 selectedStations.length,
@@ -141,14 +148,8 @@ export async function initiateBooking(formData: FormData, requestedStations: str
                 throw new Error(limit.message);
             }
 
-            const bySlug: { [slug: string]: string[] } = {};
-            selectedStations.forEach(id => {
-                const [slug, stationId] = id.split('::');
-                (bySlug[slug] ??= []).push(stationId);
-            });
-
             for (const [slug, stationIds] of Object.entries(bySlug)) {
-                const venue = venues.get(slug);
+                const venue = venues[slug];
                 if (!venue) throw new Error(`Venue ${slug} not found`);
                 const stations = venue.stations || [];
                 for (const stationId of stationIds) {
@@ -160,17 +161,17 @@ export async function initiateBooking(formData: FormData, requestedStations: str
                 }
             }
 
-            const bookedBy = bookedByFromBooking(booking);
+            // The public venue doc only learns "locked"; who locked it goes to stationHolds,
+            // and the personal details stay in bookings/{paymentReference}.
             const lockedAt = Date.now();
             for (const [slug, stationIds] of Object.entries(bySlug)) {
-                const stations = venues.get(slug)!.stations || [];
-                const updated = stations.map(s => stationIds.includes(s.id)
-                    ? ({ ...s, status: 'locked', lockedAt, bookedBy, paymentReference } as Station)
+                const updated = venues[slug].stations.map(s => stationIds.includes(s.id)
+                    ? ({ id: s.id, status: 'locked', lockedAt, paymentReference } as Station)
                     : s);
-                transaction.update(doc(db, 'sections', slug), { stations: updated });
+                writeVenueInTx(db, transaction, slug, updated);
             }
 
-            transaction.set(doc(db, BOOKINGS_COLLECTION, paymentReference), booking);
+            transaction.create(bookings.doc(paymentReference), booking);
         });
     } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
@@ -249,7 +250,7 @@ export async function initiateBooking(formData: FormData, requestedStations: str
     if (checkoutUrl && transactionRef) {
         try {
             // Verification will only accept a payment carrying this reference.
-            await updateDoc(doc(db, BOOKINGS_COLLECTION, paymentReference), { ercasTransactionRef: transactionRef, updatedAt: Date.now() });
+            await adminDb().collection(BOOKINGS_COLLECTION).doc(paymentReference).update({ ercasTransactionRef: transactionRef, updatedAt: Date.now() });
             return { success: true, paymentUrl: checkoutUrl };
         } catch (e) {
             console.error(`Could not save Ercas reference for ${paymentReference}:`, e instanceof Error ? e.message : e);

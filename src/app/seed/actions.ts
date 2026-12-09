@@ -1,8 +1,8 @@
 'use server';
 
-import { doc, setDoc } from 'firebase/firestore';
-import { db, validateConfig } from '@/lib/firebase';
+import { adminDb } from '@/lib/firebaseAdmin';
 import { requireAdmin } from '@/lib/adminAuth';
+import { SECTIONS_COLLECTION, STATION_HOLDS_COLLECTION } from '@/lib/stationData';
 import { seedVenues } from '@/data/venues';
 import { SEED_CONFIRMATION_PHRASE } from './confirmation';
 
@@ -15,8 +15,9 @@ export interface SeedResult {
 const WRITE_TIMEOUT_MS = 5000;
 
 /**
- * Overwrites every venue doc in `sections` with empty stations.
- * THIS ERASES EVERY BOOKING. Admin-only, and only with the exact confirmation phrase.
+ * Overwrites every venue doc in `sections` with empty stations and clears its
+ * `stationHolds`. THIS ERASES EVERY BOOKING from the venues (the `bookings`
+ * records are kept). Admin-only, and only with the exact confirmation phrase.
  */
 export async function seedDatabase(confirmation: string): Promise<SeedResult[]> {
     // Server actions are public endpoints: check the session here, not only on the page.
@@ -26,8 +27,9 @@ export async function seedDatabase(confirmation: string): Promise<SeedResult[]> 
         return [{ name: 'Confirmation', status: 'error', error: `Type "${SEED_CONFIRMATION_PHRASE}" exactly to confirm.` }];
     }
 
+    let db: ReturnType<typeof adminDb>;
     try {
-        validateConfig();
+        db = adminDb();
     } catch (e) {
         return [{ name: 'Config Check', status: 'error', error: e instanceof Error ? e.message : String(e) }];
     }
@@ -46,14 +48,15 @@ export async function seedDatabase(confirmation: string): Promise<SeedResult[]> 
                 timer = setTimeout(() => reject(new Error('Timeout: Firestore write took too long')), WRITE_TIMEOUT_MS);
             });
 
-            await Promise.race([
-                setDoc(doc(db, 'sections', slug), {
-                    name: venue.name,
-                    capacity: venue.capacity,
-                    stations,
-                }),
-                timeout,
-            ]);
+            // One batch, so a venue's stations and its holds are reset together.
+            const batch = db.batch();
+            batch.set(db.collection(SECTIONS_COLLECTION).doc(slug), {
+                name: venue.name,
+                capacity: venue.capacity,
+                stations,
+            });
+            batch.set(db.collection(STATION_HOLDS_COLLECTION).doc(slug), { holds: {} });
+            await Promise.race([batch.commit(), timeout]);
             results.push({ name: venue.name, status: 'success' });
         } catch (error) {
             console.error(`Error seeding ${venue.name}:`, error);

@@ -1,26 +1,51 @@
-export interface Station {
+export type StationStatus = 'available' | 'locked' | 'pending' | 'booked';
+
+/**
+ * What `sections/{venue}.stations[]` stores. Anyone can read it (it drives the
+ * live availability grid), so it must never carry personal or payment data.
+ */
+export interface PublicStation {
     id: string;
-    status: 'available' | 'locked' | 'pending' | 'booked';
+    status: StationStatus;
+}
+
+/**
+ * Who holds a non-available station. Server-only: stored in
+ * `stationHolds/{venue}.holds[stationId]`, which the Firestore rules deny to browsers.
+ */
+export interface StationHold {
+    paymentReference: string;
     lockedAt?: number;
-    lockedBy?: string; // userId or email
-    bookedBy?: {
-        email: string;
-        name: string;
-        phone: string;
-        matricNumber: string;
-        tentName: string;
-        department?: string;
-        rentals?: {
-            chairs: number;
-            tables: number;
-        };
-        fees?: {
-            base: number;
-            logistics: number;
-            rentalTotal: number;
-        };
+}
+
+/** Personal details shown on the admin dashboard, built from `bookings/{paymentReference}`. */
+export interface BookedBy {
+    email: string;
+    name: string;
+    phone: string;
+    matricNumber: string;
+    tentName: string;
+    department?: string;
+    rentals?: {
+        chairs: number;
+        tables: number;
     };
+    fees?: {
+        base: number;
+        logistics: number;
+        rentalTotal: number;
+    };
+}
+
+/**
+ * A station as the server works with it: the public part joined with its hold
+ * (src/lib/stationData.ts). `bookedBy` is only filled in for the admin dashboard.
+ * In the browser only `id` and `status` exist.
+ */
+export interface Station extends PublicStation {
+    lockedAt?: number;
     paymentReference?: string;
+    bookedBy?: BookedBy;
 }
 
 export interface Venue {
@@ -87,4 +112,6 @@ export interface BookingRecord {
     /** Set in the same transaction that confirms the payment; guards against duplicate emails. */
     receiptSentAt?: number | null;
     failureReason?: string;
+    /** Set when scripts/migrate-private-station-data.ts rebuilt this record from old station data. */
+    migratedAt?: number;
 }

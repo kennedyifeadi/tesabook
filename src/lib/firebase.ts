@@ -1,6 +1,10 @@
+// Browser Firestore client: READ-ONLY, for the live availability grid
+// (src/hooks/useRealTimeSections.ts). The Firestore rules (firestore.rules) let
+// browsers read `sections` and nothing else, and write nothing at all.
+// Server code must use the Admin SDK in src/lib/firebaseAdmin.ts instead.
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getFirestore } from "firebase/firestore";
-import { getAnalytics, isSupported } from "firebase/analytics";
+import { getAnalytics, isSupported, type Analytics } from "firebase/analytics";
 
 const firebaseConfig = {
     apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
@@ -15,7 +19,7 @@ const firebaseConfig = {
 const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
 const db = getFirestore(app);
 
-let analytics: any = null;
+let analytics: Analytics | null = null;
 if (typeof window !== "undefined") {
     isSupported().then((supported) => {
         if (supported) {
@@ -23,11 +27,5 @@ if (typeof window !== "undefined") {
         }
     });
 }
-
-export const validateConfig = () => {
-    if (!process.env.NEXT_PUBLIC_FIREBASE_API_KEY || process.env.NEXT_PUBLIC_FIREBASE_API_KEY === 'replace-me') {
-        throw new Error('Firebase Config Invalid: Please update .env.local with real keys.');
-    }
-};
 
 export { app, db, analytics };

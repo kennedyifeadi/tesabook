@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import type { BookingRecord, Station } from '../src/types/venue';
 import {
+    bookedByFromBooking,
     interpretVerifyResponse,
     isValidWebhookSignature,
     normalizePhone,
@@ -63,7 +64,7 @@ function makeBooking(over: Partial<BookingRecord> = {}): BookingRecord {
 }
 
 function lockedBy(ref: string, id: string): Station {
-    return { id, status: 'locked', lockedAt: NOW - 60_000, paymentReference: ref, bookedBy: { email: 'x@y.z', name: 'X', phone: '0', matricNumber: 'M', tentName: 'T' } };
+    return { id, status: 'locked', lockedAt: NOW - 60_000, paymentReference: ref };
 }
 
 function venuesWith(stations: Station[]): Record<string, VenueState> {
@@ -174,7 +175,7 @@ console.log('Confirm / fail decisions');
 
 const PAID: VerifyOutcome = { kind: 'paid', status: 'SUCCESSFUL', amount: 20500, currency: 'NGN', paidAt: null, channel: 'CARD' };
 
-test('paid: locked stations become booked with the same bookedBy shape, receipt once', () => {
+test('paid: locked stations become booked with no personal data on them, receipt once', () => {
     const venues = venuesWith([lockedBy(REF, '1'), lockedBy(REF, '2'), { id: '3', status: 'available' }]);
     const plan = planOutcome(makeBooking(), venues, PAID, NOW, 'callback');
     assert.equal(plan.email, 'receipt');
@@ -184,11 +185,16 @@ test('paid: locked stations become booked with the same bookedBy shape, receipt 
     assert.deepEqual(s.booking.bookedStations, ['hall-a::1', 'hall-a::2']);
     assert.equal(station(s.venues, '1').status, 'booked');
     assert.equal(station(s.venues, '1').paymentReference, REF);
-    assert.deepEqual(station(s.venues, '1').bookedBy, {
+    // Personal details live only in bookings/{ref}; the station keeps just who holds it.
+    assert.deepEqual(station(s.venues, '1'), { id: '1', status: 'booked', paymentReference: REF, lockedAt: NOW - 60_000 });
+    assert.equal(station(s.venues, '3').status, 'available');
+});
+
+test('admin dashboard details are built from the booking record', () => {
+    assert.deepEqual(bookedByFromBooking(makeBooking()), {
         email: 'ada@example.com', name: 'Ada', phone: '08012345678', matricNumber: 'U2019/123456', tentName: 'Ada Family',
         department: 'Civil', rentals: { chairs: 1, tables: 1 }, fees: { base: 6500, logistics: 3000, rentalTotal: 4500 },
     });
-    assert.equal(station(s.venues, '3').status, 'available');
 });
 
 test('second confirm is a no-op with no second email', () => {
@@ -262,7 +268,8 @@ test('paid after the lock expired: free stations are re-booked', () => {
     assert.equal(s.booking.status, 'paid');
     assert.equal(plan.email, 'receipt');
     assert.equal(station(s.venues, '1').status, 'booked');
-    assert.equal(station(s.venues, '2').bookedBy?.email, 'ada@example.com');
+    assert.equal(station(s.venues, '2').paymentReference, REF);
+    assert.equal(station(s.venues, '2').bookedBy, undefined);
 });
 
 test('paid after the lock expired: a taken station marks needs_attention and keeps the payment', () => {

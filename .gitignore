@@ -39,3 +39,11 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# one-off migration backups (contain personal data)
+/migration-backups/
+
+# firebase emulator logs
+firestore-debug.log
+firebase-debug.log
+ui-debug.log

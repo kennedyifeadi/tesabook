@@ -2,9 +2,11 @@
 // MAX_TENTS_PER_PERSON tents in total, across every booking and every venue.
 // The two are counted separately; a request is refused if either would go over.
 //
-// Pure logic, no Firestore: the caller passes in every venue's stations.
+// Pure logic, no Firestore: the caller passes in the person's `bookings` records
+// (in initiateBooking: the ones matching the email plus the ones matching the
+// matric number, read in the same transaction that locks the new tents).
 
-import type { Station } from '@/types/venue';
+import type { BookingRecord } from '@/types/venue';
 import { LOCK_TIMEOUT_MS } from '@/utils/constants';
 
 export const MAX_TENTS_PER_PERSON = 3;
@@ -17,21 +19,31 @@ export function normalizeMatric(value: string): string {
     return value.trim().toUpperCase().replace(/\s+/g, '');
 }
 
+export type LimitBooking = Pick<
+    BookingRecord,
+    'paymentReference' | 'email' | 'matricNumber' | 'status' | 'stations' | 'bookedStations' | 'createdAt'
+>;
+
 /**
- * Whether a station currently holds a tent for whoever is in its bookedBy.
- * Decided by status only: old data has bookedBy left on 'available' stations.
+ * How many tents a booking holds right now.
+ * - paid / needs_attention: the stations it actually got booked.
+ * - pending: every requested tent while the lock is live (within LOCK_TIMEOUT_MS);
+ *   none once it has run out, even before cleanup releases it.
+ * - failed / expired: none.
  */
-export function isStationHeld(station: Station, now: number): boolean {
-    switch (station.status) {
-        case 'booked':
+export function tentsHeld(booking: LimitBooking, now: number): number {
+    const requested = Array.isArray(booking.stations) ? booking.stations.length : 0;
+    switch (booking.status) {
+        case 'paid':
+            return Array.isArray(booking.bookedStations) ? booking.bookedStations.length : requested;
+        case 'needs_attention':
+            return Array.isArray(booking.bookedStations) ? booking.bookedStations.length : 0;
         case 'pending':
-            return true;
-        case 'locked':
-            // A lock without a timestamp is never released by cleanup, so it still holds the tent.
-            if (typeof station.lockedAt !== 'number') return true;
-            return now - station.lockedAt <= LOCK_TIMEOUT_MS;
+            // A hold without a usable timestamp is never released by cleanup, so it still counts.
+            if (typeof booking.createdAt !== 'number') return requested;
+            return now - booking.createdAt <= LOCK_TIMEOUT_MS ? requested : 0;
         default:
-            return false;
+            return 0;
     }
 }
 
@@ -44,7 +56,7 @@ export interface BookingLimitResult {
 }
 
 export function checkBookingLimit(
-    stationLists: Station[][],
+    bookings: LimitBooking[],
     email: string,
     matricNumber: string,
     requested: number,
@@ -56,16 +68,19 @@ export function checkBookingLimit(
     let emailCount = 0;
     let matricCount = 0;
 
-    for (const stations of stationLists) {
-        for (const station of stations) {
-            if (!isStationHeld(station, now) || !station.bookedBy) continue;
-            const { email: heldEmail, matricNumber: heldMatric } = station.bookedBy;
-            if (wantEmail && typeof heldEmail === 'string' && normalizeEmail(heldEmail) === wantEmail) {
-                emailCount++;
-            }
-            if (wantMatric && typeof heldMatric === 'string' && normalizeMatric(heldMatric) === wantMatric) {
-                matricCount++;
-            }
+    // A booking can match both the email and the matric query: count it once per identifier.
+    const seen = new Set<string>();
+    for (const booking of bookings) {
+        if (seen.has(booking.paymentReference)) continue;
+        seen.add(booking.paymentReference);
+
+        const held = tentsHeld(booking, now);
+        if (held === 0) continue;
+        if (wantEmail && typeof booking.email === 'string' && normalizeEmail(booking.email) === wantEmail) {
+            emailCount += held;
+        }
+        if (wantMatric && typeof booking.matricNumber === 'string' && normalizeMatric(booking.matricNumber) === wantMatric) {
+            matricCount += held;
         }
     }
 

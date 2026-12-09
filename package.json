@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "npx tsx scripts/test-booking-limit.ts && npx tsx scripts/test-payment-logic.ts && npx tsx scripts/test-station-data.ts",
+    "test:emulator": "npx -y firebase-tools@13 emulators:exec --only firestore --project demo-tesabook \"npx tsx scripts/test-firestore-rules.ts && npx tsx scripts/test-server-emulator.ts\""
   },
   "dependencies": {
     "@react-email/components": "^1.0.6",
@@ -14,15 +16,18 @@
     "@react-email/tailwind": "^2.0.3",
     "clsx": "^2.1.1",
     "firebase": "^12.8.0",
+    "firebase-admin": "^14.6.0",
     "lucide-react": "^0.563.0",
     "next": "16.1.5",
     "react": "19.2.3",
     "react-dom": "19.2.3",
     "resend": "^4.0.0",
+    "server-only": "^0.0.1",
     "sonner": "^2.0.7",
     "tailwind-merge": "^3.4.0"
   },
   "devDependencies": {
+    "@firebase/rules-unit-testing": "^5.0.2",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
     "@types/react": "^19",
