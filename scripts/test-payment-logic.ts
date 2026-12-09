@@ -1,0 +1,356 @@
+// Checks the Ercas payment decisions in src/lib/paymentLogic.ts with mocked
+// Ercas responses and an in-memory copy of the Firestore data. No network, no database.
+// Run: npx tsx scripts/test-payment-logic.ts
+
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import type { BookingRecord, Station } from '../src/types/venue';
+import {
+    interpretVerifyResponse,
+    isValidWebhookSignature,
+    normalizePhone,
+    parseExtraCount,
+    planExpire,
+    planOutcome,
+    type Plan,
+    type VenueState,
+    type VerifyCall,
+    type VerifyOutcome,
+} from '../src/lib/paymentLogic';
+import { LOCK_TIMEOUT_MS } from '../src/utils/constants';
+
+const NOW = 1_800_000_000_000;
+const REF = 'TESA-1800000000000-42';
+const ERCS = 'ERCS|20261209120000|1800000000001';
+const OTHER_ERCS = 'ERCS|20261209120500|1800000000999';
+
+let passed = 0;
+function test(name: string, fn: () => void) {
+    try {
+        fn();
+        passed++;
+        console.log(`  ok   ${name}`);
+    } catch (e) {
+        console.log(`  FAIL ${name}`);
+        throw e;
+    }
+}
+
+// --- fixtures --------------------------------------------------------------
+
+function makeBooking(over: Partial<BookingRecord> = {}): BookingRecord {
+    return {
+        paymentReference: REF,
+        stations: ['hall-a::1', 'hall-a::2'],
+        email: 'ada@example.com',
+        matricNumber: 'U2019/123456',
+        name: 'Ada',
+        phone: '08012345678',
+        tentName: 'Ada Family',
+        department: 'Civil',
+        chairs: 1,
+        tables: 1,
+        fees: { tents: 13000, chairs: 2500, tables: 2000, logistics: 3000 },
+        amountExpected: 20500,
+        currency: 'NGN',
+        status: 'pending',
+        createdAt: NOW - 60_000,
+        updatedAt: NOW - 60_000,
+        ercasTransactionRef: ERCS,
+        receiptSentAt: null,
+        ...over,
+    };
+}
+
+function lockedBy(ref: string, id: string): Station {
+    return { id, status: 'locked', lockedAt: NOW - 60_000, paymentReference: ref, bookedBy: { email: 'x@y.z', name: 'X', phone: '0', matricNumber: 'M', tentName: 'T' } };
+}
+
+function venuesWith(stations: Station[]): Record<string, VenueState> {
+    return { 'hall-a': { name: 'Hall A', stations } };
+}
+
+function ercas(responseBody: Record<string, unknown>, extra: Partial<{ httpOk: boolean; httpStatus: number; requestSuccessful: boolean }> = {}): VerifyCall {
+    return {
+        httpOk: extra.httpOk ?? true,
+        httpStatus: extra.httpStatus ?? 200,
+        body: { requestSuccessful: extra.requestSuccessful ?? true, responseCode: 'success', responseMessage: 'Transaction fetched successfully', responseBody },
+    };
+}
+
+/** Shape taken from the docs' "Verify Transaction (Successful)" example. */
+function verifyBody(over: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+        domain: 'live', status: 'SUCCESSFUL', ercs_reference: ERCS, tx_reference: 'CSHM|WLTP|48606GWR',
+        amount: 20500, description: null, paid_at: '2026-12-09T12:01:00.000000Z', created_at: '2026-12-09T12:00:00.000000Z',
+        channel: 'CARD', currency: 'NGN', metadata: JSON.stringify({ paymentReference: REF }), fee: 1.4, fee_bearer: 'customer',
+        settled_amount: 20500, customer: { name: 'Ada', phone_number: '08012345678', email: 'ada@example.com', reference: 'abc' },
+        ...over,
+    };
+}
+
+/** Apply a plan to the in-memory state, like the Firestore transaction does. */
+function apply(booking: BookingRecord, venues: Record<string, VenueState>, plan: Plan) {
+    const nextVenues = { ...venues };
+    for (const [slug, stations] of Object.entries(plan.venueUpdates)) nextVenues[slug] = { ...nextVenues[slug], stations };
+    return { booking: plan.bookingUpdate ? { ...booking, ...plan.bookingUpdate } : booking, venues: nextVenues };
+}
+
+const station = (v: Record<string, VenueState>, id: string) => v['hall-a'].stations.find(s => s.id === id)!;
+
+// --- reading the verify response ---------------------------------------------
+
+console.log('Ercas verify response');
+
+test('docs-shaped successful response for our booking is paid', () => {
+    const o = interpretVerifyResponse(ercas(verifyBody()), makeBooking(), ERCS);
+    assert.equal(o.kind, 'paid');
+});
+
+test('reference mismatch: someone else\'s ercs_reference is refused', () => {
+    const o = interpretVerifyResponse(ercas(verifyBody({ ercs_reference: OTHER_ERCS, metadata: null })), makeBooking(), OTHER_ERCS);
+    assert.equal(o.kind, 'mismatch');
+});
+
+test('reference mismatch: merchant paymentReference of another booking is refused', () => {
+    const o = interpretVerifyResponse(ercas(verifyBody({ paymentReference: 'TESA-1800000000000-7' })), makeBooking(), ERCS);
+    assert.equal(o.kind, 'mismatch');
+});
+
+test('reference mismatch: metadata paymentReference of another booking is refused', () => {
+    const o = interpretVerifyResponse(ercas(verifyBody({ metadata: JSON.stringify({ paymentReference: 'TESA-1-1' }) })), makeBooking(), ERCS);
+    assert.equal(o.kind, 'mismatch');
+});
+
+test('URL transRef cannot confirm a booking with no saved Ercas ref unless Ercas names our reference', () => {
+    const booking = makeBooking({ ercasTransactionRef: null });
+    const unbound = interpretVerifyResponse(ercas(verifyBody({ ercs_reference: OTHER_ERCS, metadata: null })), booking, OTHER_ERCS);
+    assert.equal(unbound.kind, 'mismatch');
+    const bound = interpretVerifyResponse(ercas(verifyBody({ paymentReference: REF })), booking, ERCS);
+    assert.equal(bound.kind, 'paid');
+});
+
+test('amount too low is refused (wrong_amount, not paid)', () => {
+    const o = interpretVerifyResponse(ercas(verifyBody({ amount: 100 })), makeBooking(), ERCS);
+    assert.equal(o.kind, 'wrong_amount');
+});
+
+test('wrong currency is refused', () => {
+    const o = interpretVerifyResponse(ercas(verifyBody({ currency: 'USD' })), makeBooking(), ERCS);
+    assert.equal(o.kind, 'wrong_amount');
+});
+
+test('amount above expected is accepted', () => {
+    assert.equal(interpretVerifyResponse(ercas(verifyBody({ amount: 20600 })), makeBooking(), ERCS).kind, 'paid');
+});
+
+test('FAILED and CANCELLED are failures', () => {
+    assert.equal(interpretVerifyResponse(ercas(verifyBody({ status: 'FAILED' })), makeBooking(), ERCS).kind, 'failed');
+    assert.equal(interpretVerifyResponse(ercas(verifyBody({ status: 'CANCELLED' })), makeBooking(), ERCS).kind, 'failed');
+});
+
+test('PENDING, unknown or missing status stays pending', () => {
+    for (const status of ['PENDING', 'PROCESSING', 'something-new', undefined]) {
+        const o = interpretVerifyResponse(ercas(verifyBody({ status })), makeBooking(), ERCS);
+        assert.equal(o.kind, 'pending', String(status));
+    }
+});
+
+test('network error, HTTP 500, requestSuccessful=false, non-JSON all stay pending', () => {
+    assert.equal(interpretVerifyResponse({ networkError: 'ETIMEDOUT' }, makeBooking(), ERCS).kind, 'pending');
+    assert.equal(interpretVerifyResponse(ercas(verifyBody(), { httpOk: false, httpStatus: 500 }), makeBooking(), ERCS).kind, 'pending');
+    assert.equal(interpretVerifyResponse(ercas(verifyBody(), { requestSuccessful: false }), makeBooking(), ERCS).kind, 'pending');
+    assert.equal(interpretVerifyResponse({ httpOk: true, httpStatus: 200, body: null }, makeBooking(), ERCS).kind, 'pending');
+});
+
+test('a failure for someone else\'s transaction is a mismatch, not a failure', () => {
+    const o = interpretVerifyResponse(ercas(verifyBody({ status: 'FAILED', ercs_reference: OTHER_ERCS })), makeBooking(), ERCS);
+    assert.equal(o.kind, 'mismatch');
+});
+
+// --- applying outcomes -----------------------------------------------------
+
+console.log('Confirm / fail decisions');
+
+const PAID: VerifyOutcome = { kind: 'paid', status: 'SUCCESSFUL', amount: 20500, currency: 'NGN', paidAt: null, channel: 'CARD' };
+
+test('paid: locked stations become booked with the same bookedBy shape, receipt once', () => {
+    const venues = venuesWith([lockedBy(REF, '1'), lockedBy(REF, '2'), { id: '3', status: 'available' }]);
+    const plan = planOutcome(makeBooking(), venues, PAID, NOW, 'callback');
+    assert.equal(plan.email, 'receipt');
+    const s = apply(makeBooking(), venues, plan);
+    assert.equal(s.booking.status, 'paid');
+    assert.equal(s.booking.receiptSentAt, NOW);
+    assert.deepEqual(s.booking.bookedStations, ['hall-a::1', 'hall-a::2']);
+    assert.equal(station(s.venues, '1').status, 'booked');
+    assert.equal(station(s.venues, '1').paymentReference, REF);
+    assert.deepEqual(station(s.venues, '1').bookedBy, {
+        email: 'ada@example.com', name: 'Ada', phone: '08012345678', matricNumber: 'U2019/123456', tentName: 'Ada Family',
+        department: 'Civil', rentals: { chairs: 1, tables: 1 }, fees: { base: 6500, logistics: 3000, rentalTotal: 4500 },
+    });
+    assert.equal(station(s.venues, '3').status, 'available');
+});
+
+test('second confirm is a no-op with no second email', () => {
+    const venues = venuesWith([lockedBy(REF, '1'), lockedBy(REF, '2')]);
+    const first = apply(makeBooking(), venues, planOutcome(makeBooking(), venues, PAID, NOW, 'callback'));
+    const second = planOutcome(first.booking, first.venues, PAID, NOW + 5000, 'webhook');
+    assert.equal(second.email, null);
+    assert.equal(second.bookingUpdate, null);
+    assert.deepEqual(second.venueUpdates, {});
+});
+
+test('a paid booking is never downgraded by a later failure, error or mismatch', () => {
+    const venues = venuesWith([lockedBy(REF, '1'), lockedBy(REF, '2')]);
+    const s = apply(makeBooking(), venues, planOutcome(makeBooking(), venues, PAID, NOW, 'callback'));
+    for (const o of [
+        { kind: 'failed', status: 'FAILED' },
+        { kind: 'pending', reason: 'network' },
+        { kind: 'mismatch', reason: 'x' },
+        { kind: 'wrong_amount', status: 'SUCCESSFUL', amount: 1, currency: 'NGN', paidAt: null, channel: null, reason: 'x' },
+    ] as VerifyOutcome[]) {
+        const p = planOutcome(s.booking, s.venues, o, NOW + 1, 'callback');
+        assert.equal(p.bookingUpdate, null, o.kind);
+        assert.deepEqual(p.venueUpdates, {}, o.kind);
+        assert.equal(p.email, null, o.kind);
+    }
+});
+
+test('a failed status releases the locked stations (and only ours)', () => {
+    const venues = venuesWith([lockedBy(REF, '1'), lockedBy(REF, '2'), lockedBy('TESA-1-1', '3')]);
+    const s = apply(makeBooking(), venues, planOutcome(makeBooking(), venues, { kind: 'failed', status: 'CANCELLED' }, NOW, 'callback'));
+    assert.equal(s.booking.status, 'failed');
+    assert.deepEqual(station(s.venues, '1'), { id: '1', status: 'available' });
+    assert.deepEqual(station(s.venues, '2'), { id: '2', status: 'available' });
+    assert.equal(station(s.venues, '3').status, 'locked');
+});
+
+test('failure never touches a booked station', () => {
+    const booked: Station = { ...lockedBy(REF, '1'), status: 'booked' };
+    const venues = venuesWith([booked, lockedBy(REF, '2')]);
+    const s = apply(makeBooking(), venues, planOutcome(makeBooking(), venues, { kind: 'failed', status: 'FAILED' }, NOW, 'callback'));
+    assert.equal(station(s.venues, '1').status, 'booked');
+});
+
+test('unknown status or network error leaves the booking pending and stations locked', () => {
+    const venues = venuesWith([lockedBy(REF, '1'), lockedBy(REF, '2')]);
+    for (const o of [{ kind: 'pending', reason: 'network' }, { kind: 'pending', reason: 'in_progress' }, { kind: 'mismatch', reason: 'x' }] as VerifyOutcome[]) {
+        const p = planOutcome(makeBooking(), venues, o, NOW, 'callback');
+        assert.equal(p.bookingUpdate, null);
+        assert.deepEqual(p.venueUpdates, {});
+        assert.equal(p.email, null);
+    }
+});
+
+test('amount too low: not booked, stations released, flagged for an admin, no receipt', () => {
+    const venues = venuesWith([lockedBy(REF, '1'), lockedBy(REF, '2')]);
+    const o = interpretVerifyResponse(ercas(verifyBody({ amount: 100 })), makeBooking(), ERCS);
+    const plan = planOutcome(makeBooking(), venues, o, NOW, 'callback');
+    const s = apply(makeBooking(), venues, plan);
+    assert.equal(plan.email, null);
+    assert.equal(s.booking.status, 'needs_attention');
+    assert.equal(s.booking.needsAttentionReason, 'amount_mismatch');
+    assert.equal(s.booking.amountPaid, 100);
+    assert.equal(station(s.venues, '1').status, 'available');
+});
+
+test('paid after the lock expired: free stations are re-booked', () => {
+    const expired = makeBooking({ status: 'expired' });
+    const venues = venuesWith([{ id: '1', status: 'available' }, { id: '2', status: 'available' }]);
+    const plan = planOutcome(expired, venues, PAID, NOW, 'webhook');
+    const s = apply(expired, venues, plan);
+    assert.equal(s.booking.status, 'paid');
+    assert.equal(plan.email, 'receipt');
+    assert.equal(station(s.venues, '1').status, 'booked');
+    assert.equal(station(s.venues, '2').bookedBy?.email, 'ada@example.com');
+});
+
+test('paid after the lock expired: a taken station marks needs_attention and keeps the payment', () => {
+    const expired = makeBooking({ status: 'expired' });
+    const someoneElse: Station = { ...lockedBy('TESA-1-1', '2'), status: 'booked' };
+    const venues = venuesWith([{ id: '1', status: 'available' }, someoneElse]);
+    const plan = planOutcome(expired, venues, PAID, NOW, 'webhook');
+    const s = apply(expired, venues, plan);
+    assert.equal(s.booking.status, 'needs_attention');
+    assert.equal(s.booking.needsAttentionReason, 'stations_taken');
+    assert.deepEqual(s.booking.bookedStations, ['hall-a::1']);
+    assert.deepEqual(s.booking.unassignedStations, ['hall-a::2']);
+    assert.equal(s.booking.amountPaid, 20500);
+    assert.equal(plan.email, 'needs_attention');
+    assert.equal(station(s.venues, '2').paymentReference, 'TESA-1-1'); // untouched
+    // and it is idempotent
+    const again = planOutcome(s.booking, s.venues, PAID, NOW + 1, 'callback');
+    assert.equal(again.email, null);
+    assert.equal(again.bookingUpdate, null);
+});
+
+test('a receipt that failed to send is retried once on the next run', () => {
+    const venues = venuesWith([lockedBy(REF, '1'), lockedBy(REF, '2')]);
+    const s = apply(makeBooking(), venues, planOutcome(makeBooking(), venues, PAID, NOW, 'callback'));
+    const unsent = { ...s.booking, receiptSentAt: null }; // the email wrapper reset the guard
+    const retry = planOutcome(unsent, s.venues, { kind: 'pending', reason: 'already_settled' }, NOW + 1, 'callback');
+    assert.equal(retry.email, 'receipt');
+    assert.equal(retry.after.receiptSentAt, NOW + 1);
+});
+
+// --- cleanup ---------------------------------------------------------------
+
+console.log('Cleanup');
+
+test('expire releases only a pending booking past LOCK_TIMEOUT_MS', () => {
+    const venues = venuesWith([lockedBy(REF, '1'), lockedBy(REF, '2')]);
+    const fresh = makeBooking({ createdAt: NOW - LOCK_TIMEOUT_MS + 1000 });
+    assert.equal(planExpire(fresh, venues, NOW).bookingUpdate, null);
+    const old = makeBooking({ createdAt: NOW - LOCK_TIMEOUT_MS - 1000 });
+    const s = apply(old, venues, planExpire(old, venues, NOW));
+    assert.equal(s.booking.status, 'expired');
+    assert.equal(station(s.venues, '1').status, 'available');
+});
+
+test('expire never touches booked stations or a paid booking', () => {
+    const booked: Station = { ...lockedBy(REF, '1'), status: 'booked' };
+    const venues = venuesWith([booked, lockedBy(REF, '2')]);
+    const old = makeBooking({ createdAt: 0 });
+    const s = apply(old, venues, planExpire(old, venues, NOW));
+    assert.equal(station(s.venues, '1').status, 'booked');
+    assert.equal(planExpire(makeBooking({ createdAt: 0, status: 'paid' }), venues, NOW).bookingUpdate, null);
+});
+
+test('LOCK_TIMEOUT_MS covers the 90-minute Ercas checkout', () => {
+    assert.ok(LOCK_TIMEOUT_MS > 90 * 60 * 1000);
+});
+
+// --- input and webhook -----------------------------------------------------
+
+console.log('Input validation and webhook signature');
+
+test('chairs/tables must be whole numbers 0..20', () => {
+    assert.equal(parseExtraCount('0'), 0);
+    assert.equal(parseExtraCount('20'), 20);
+    assert.equal(parseExtraCount(''), 0);
+    assert.equal(parseExtraCount('21'), null);
+    assert.equal(parseExtraCount('-1'), null);
+    assert.equal(parseExtraCount('2.5'), null);
+    assert.equal(parseExtraCount('1e3'), null);
+});
+
+test('phone keeps digits, 10 to 15 of them', () => {
+    assert.equal(normalizePhone('0801 234 5678'), '08012345678');
+    assert.equal(normalizePhone('+234-801-234-5678'), '+2348012345678');
+    assert.equal(normalizePhone('12345'), null);
+    assert.equal(normalizePhone('0801abc5678'), null);
+});
+
+test('webhook signature: HMAC-SHA512 of the raw body (hex or base64) is accepted, anything else refused', () => {
+    const body = JSON.stringify({ payment_reference: REF, status: 'SUCCESSFUL' });
+    const mac = createHmac('sha512', 'secret').update(body).digest();
+    assert.ok(isValidWebhookSignature(body, mac.toString('hex'), 'secret'));
+    assert.ok(isValidWebhookSignature(body, mac.toString('hex').toUpperCase(), 'secret'));
+    assert.ok(isValidWebhookSignature(body, mac.toString('base64'), 'secret'));
+    assert.ok(!isValidWebhookSignature(body + ' ', mac.toString('hex'), 'secret'));
+    assert.ok(!isValidWebhookSignature(body, mac.toString('hex'), 'other'));
+    assert.ok(!isValidWebhookSignature(body, null, 'secret'));
+    assert.ok(!isValidWebhookSignature(body, mac.toString('hex'), ''));
+});
+
+console.log(`\nAll ${passed} tests passed.`);
