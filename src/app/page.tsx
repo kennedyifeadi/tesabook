@@ -9,6 +9,7 @@ import { Toaster, toast } from "sonner";
 import BookingModal from "@/components/BookingModal";
 import { Venue } from "@/types/venue";
 import { IS_BOOKING_CLOSED } from "@/utils/constants";
+import { LOGISTICS_FEE, TENT_PRICE } from "@/utils/pricing";
 
 export default function Home() {
   const { sections, loading, error } = useRealTimeSections();
@@ -82,7 +83,9 @@ export default function Home() {
       {/* Floating Action */}
       {selectedStations.length > 0 && (
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-indigo-900 text-white px-6 py-3 rounded-full hover:scale-105 transition shadow-lg flex items-center gap-4 z-40">
-          <span className="font-medium">{selectedStations.length} Selected (₦{(selectedStations.length * 6500).toLocaleString()})</span>
+          <span className="font-medium">
+            {selectedStations.length} Selected (₦{(selectedStations.length * TENT_PRICE).toLocaleString()} + ₦{LOGISTICS_FEE.toLocaleString()} logistics)
+          </span>
           <button
             onClick={() => setIsBookingModalOpen(true)}
             className="bg-indigo-600 hover:bg-indigo-500 px-4 py-1.5 rounded-full text-xs font-bold transition"

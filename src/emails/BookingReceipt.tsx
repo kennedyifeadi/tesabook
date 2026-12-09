@@ -21,27 +21,29 @@ interface BookingReceiptProps {
     date?: string;
     chairs?: number;
     tables?: number;
+    /** Accepted for compatibility but not shown: older records saved it as 0. */
     baseFee?: number;
     logisticsFee?: number;
     tentName?: string;
 }
 
+// Defaults are neutral: the real email always passes every value from src/lib/email.tsx.
+// Sample data for the react-email preview lives in BookingReceipt.PreviewProps below.
 export const BookingReceipt = ({
     customerName = "Valued Customer",
-    bookingDetails = ["NLNG Front - Seat 5", "NLNG Back - Seat 12"],
-    transactionRef = "REF-123456789",
-    amount = 13000,
-    date = "October 24, 2025",
+    bookingDetails = [],
+    transactionRef = "",
+    amount = 0,
+    date = "",
     chairs = 0,
     tables = 0,
-    baseFee = 0,
     logisticsFee = 0,
     tentName = ""
 }: BookingReceiptProps) => {
     return (
         <Html>
             <Head />
-            <Preview>Your booking for the TECH Induction is confirmed.</Preview>
+            <Preview>Your booking for the TESA Induction is confirmed.</Preview>
             <Tailwind
                 config={{
                     theme: {
@@ -59,7 +61,7 @@ export const BookingReceipt = ({
                         <Section className="mt-[32px]">
                             {/* Logo or Title Placeholder */}
                             <Heading className="text-black text-[24px] font-normal text-center p-0 my-[30px] mx-0">
-                                <strong>TECH Induction</strong>
+                                <strong>TESA Induction</strong>
                             </Heading>
                         </Section>
 
@@ -71,7 +73,7 @@ export const BookingReceipt = ({
                             Hello {customerName},
                         </Text>
                         <Text className="text-black text-[14px] leading-[24px]">
-                            Thank you for booking your tent(s) for the TECH Induction. Your payment has been processed successfully.
+                            Thank you for booking your tent(s) for the TESA Induction. Your payment has been processed successfully.
                         </Text>
 
                         <Section className="mt-[32px] mb-[32px] p-[20px] bg-gray-50 rounded">
@@ -81,6 +83,17 @@ export const BookingReceipt = ({
                             <Text className="m-0 text-[14px] font-medium text-black mb-[20px]">
                                 {transactionRef}
                             </Text>
+
+                            {date && (
+                                <>
+                                    <Text className="m-0 text-[12px] text-gray-500 uppercase tracking-widest">
+                                        Date
+                                    </Text>
+                                    <Text className="m-0 text-[14px] font-medium text-black mb-[20px]">
+                                        {date}
+                                    </Text>
+                                </>
+                            )}
 
                             <Text className="m-0 text-[12px] text-gray-500 uppercase tracking-widest">
                                 Preferred Tent Name
@@ -106,9 +119,11 @@ export const BookingReceipt = ({
                                         Tables: {tables} Units
                                     </li>
                                 )}
-                                <li className="text-[14px] font-medium text-black mb-1">
-                                    Logistics Fee: ₦3,000
-                                </li>
+                                {logisticsFee > 0 && (
+                                    <li className="text-[14px] font-medium text-black mb-1">
+                                        Logistics Fee: ₦{logisticsFee.toLocaleString()}
+                                    </li>
+                                )}
                             </ul>
 
                             <Text className="m-0 text-[12px] text-gray-500 uppercase tracking-widest mt-4">
@@ -153,5 +168,18 @@ export const BookingReceipt = ({
         </Html>
     );
 };
+
+BookingReceipt.PreviewProps = {
+    customerName: "Ada Obi",
+    bookingDetails: ["Sample Venue - Seat 5", "Sample Venue - Seat 6"],
+    transactionRef: "TESA-PREVIEW-0001",
+    amount: 20500,
+    date: "December 9, 2026",
+    chairs: 1,
+    tables: 1,
+    baseFee: 13000,
+    logisticsFee: 3000,
+    tentName: "Team Preview",
+} satisfies BookingReceiptProps;
 
 export default BookingReceipt;
