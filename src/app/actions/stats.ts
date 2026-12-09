@@ -1,8 +1,9 @@
 'use server';
 
 import { db } from '@/lib/firebase';
-import { collection, getDocs, doc, getDoc } from 'firebase/firestore';
-import { Venue, Station } from '@/types/venue';
+import { requireAdmin } from '@/lib/adminAuth';
+import { collection, getDocs } from 'firebase/firestore';
+import { Venue } from '@/types/venue';
 
 interface BookingStats {
     totalTents: number;
@@ -11,6 +12,10 @@ interface BookingStats {
 }
 
 export async function getBookingStats(): Promise<{ success: boolean; stats: BookingStats; venues: Venue[] }> {
+    // Server actions are public endpoints: check the session here, not only on the page.
+    // Outside the try/catch so an unauthorised call throws instead of returning zeros.
+    await requireAdmin();
+
     let totalTents = 0;
     let totalChairs = 0;
     let totalTables = 0;
