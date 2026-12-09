@@ -4,6 +4,7 @@ import { db } from '@/lib/firebase';
 import { collection, getDocs, doc, writeBatch, runTransaction } from 'firebase/firestore';
 import { Station, Venue } from '@/types/venue';
 import { sendReceipt } from '@/lib/email';
+import { checkBookingLimit, MAX_TENTS_PER_PERSON, normalizeEmail, normalizeMatric } from '@/lib/bookingLimit';
 
 const TENT_PRICE = 6500;
 const TABLE_PRICE = 2000;
@@ -27,9 +28,9 @@ interface VerifyResult {
     stationsBooked?: string[];
 }
 
-export async function initiateBooking(formData: FormData, selectedStations: string[]): Promise<BookingResult> {
-    const email = (formData.get('email') as string).trim().toLowerCase();
-    const matricNumber = (formData.get('matricNumber') as string).trim().toUpperCase();
+export async function initiateBooking(formData: FormData, requestedStations: string[]): Promise<BookingResult> {
+    const email = normalizeEmail(String(formData.get('email') ?? ''));
+    const matricNumber = normalizeMatric(String(formData.get('matricNumber') ?? ''));
     const tentName = (formData.get('tentName') as string).trim();
     const name = formData.get('name') as string;
     const phone = formData.get('phone') as string;
@@ -40,8 +41,17 @@ export async function initiateBooking(formData: FormData, selectedStations: stri
 
     const BASE_URL = process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000';
 
+    // Don't trust the client: drop duplicate IDs and cap the tents per request.
+    const selectedStations = Array.from(new Set(
+        (Array.isArray(requestedStations) ? requestedStations : []).filter(id => typeof id === 'string' && id.includes('::'))
+    ));
+
     if (!email || !name || !tentName || !matricNumber || selectedStations.length === 0) {
         return { success: false, error: "Missing required fields" };
+    }
+
+    if (selectedStations.length > MAX_TENTS_PER_PERSON) {
+        return { success: false, error: `You can book at most ${MAX_TENTS_PER_PERSON} tents.` };
     }
 
     if (!USE_MOCK_PAYMENT && !process.env.ERCAS_SECRET_KEY) {
@@ -57,40 +67,22 @@ export async function initiateBooking(formData: FormData, selectedStations: stri
     const paymentReference = `TESA-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
 
     try {
+        // Every venue's ID. The web SDK's transaction.get() takes document refs only, so list them first.
+        const sectionIds = (await getDocs(collection(db, 'sections'))).docs.map(d => d.id);
+
         await runTransaction(db, async (transaction) => {
-            // 0. Pre-flight Check: Enforce Strict Booking Limits (Max 2)
-            // We scan ALL sections to count how many active bookings exist for:
-            // 1. The User's Email
-            // 2. The User's Matric Number
-            // 3. The User's Preferred Name of Tent (New!)
-
-            let existingBookingsCount = 0;
-            const knownSectionIds = ["agric-front", "agric-middle", "agric-back", "agric-gallery"];
-
-            for (const sectionId of knownSectionIds) {
-                const ref = doc(db, 'sections', sectionId);
-                const snap = await transaction.get(ref);
-                if (snap.exists()) {
-                    const stations = (snap.data() as Venue).stations || [];
-                    stations.forEach(s => {
-                        if ((s.status === 'booked' || s.status === 'locked') && s.bookedBy) {
-                            const b = s.bookedBy;
-                            // Check all identifiers
-                            const sameEmail = b.email.toLowerCase() === email;
-                            const sameMatric = b.matricNumber === matricNumber; // matric is already uppercased
-                            const sameTentName = b.tentName && b.tentName.toLowerCase() === tentName.toLowerCase();
-
-                            if (sameEmail || sameMatric || sameTentName) {
-                                existingBookingsCount++;
-                            }
-                        }
-                    });
-                }
-            }
-
-            // Strict Validation: Max 2 Tents Total
-            if (existingBookingsCount + selectedStations.length > 2) {
-                throw new Error(`Booking Limit Reached (Max 2 Tents per Student/Family). You already have ${existingBookingsCount} active bookings.`);
+            // 0. Booking limit (src/lib/bookingLimit.ts): read every venue inside the
+            // transaction so the count and the lock below commit together.
+            const sectionSnaps = await Promise.all(sectionIds.map(id => transaction.get(doc(db, 'sections', id))));
+            const limit = checkBookingLimit(
+                sectionSnaps.filter(s => s.exists()).map(s => (s.data() as Venue).stations || []),
+                email,
+                matricNumber,
+                selectedStations.length,
+                Date.now()
+            );
+            if (!limit.allowed) {
+                throw new Error(limit.message);
             }
 
             // 1. Group selections by venue
@@ -102,12 +94,7 @@ export async function initiateBooking(formData: FormData, selectedStations: stri
             });
 
             // 2. Read and Validate (Target Venues)
-            // We re-read the target venues inside the loop? No, we already read them in the counting loop above if they are in knownSectionIds.
-            // Transaction requires we use the *same* snapshot if we read it.
-            // But Firestore SDK might cache. To be safe/clean code:
-            // The previous loop was just for counting. We can re-get or reuse data?
-            // Reuse is hard because we iterated known IDs.
-            // Let's just do the standard validation logic. Firestore handles duplicate gets in one transaction fine (returns same doc).
+            // These were already read for the limit check; Firestore returns the same doc for a repeat get in one transaction.
 
             for (const [slug, stationIds] of Object.entries(venueReads)) {
                 const venueRef = doc(db, 'sections', slug);

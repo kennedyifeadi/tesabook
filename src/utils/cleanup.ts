@@ -3,8 +3,7 @@
 import { db } from '@/lib/firebase';
 import { collection, getDocs, writeBatch } from 'firebase/firestore';
 import { Venue, Station } from '@/types/venue';
-
-const LOCK_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes
+import { LOCK_TIMEOUT_MS } from '@/utils/constants';
 
 export async function releaseExpiredLocks() {
     try {
