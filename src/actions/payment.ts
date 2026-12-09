@@ -1,19 +1,32 @@
 'use server';
 
 import { db } from '@/lib/firebase';
-import { collection, getDocs, doc, writeBatch, runTransaction } from 'firebase/firestore';
-import { Station, Venue } from '@/types/venue';
-import { sendReceipt } from '@/lib/email';
+import { collection, getDocs, doc, runTransaction, updateDoc } from 'firebase/firestore';
+import { BookingRecord, Station, Venue } from '@/types/venue';
 import { checkBookingLimit, MAX_TENTS_PER_PERSON, normalizeEmail, normalizeMatric } from '@/lib/bookingLimit';
+import {
+    BOOKINGS_COLLECTION,
+    confirmPayment,
+    failBooking,
+    isPlausibleErcasRef,
+    type PaymentStatusView,
+} from '@/lib/paymentConfirm';
+import {
+    bookedByFromBooking,
+    BOOKING_CURRENCY,
+    isSaneEmail,
+    MAX_EXTRAS,
+    normalizePhone,
+    parseExtraCount,
+    PAYMENT_REFERENCE_RE,
+} from '@/lib/paymentLogic';
 
 const TENT_PRICE = 6500;
 const TABLE_PRICE = 2000;
-const CHAIR_PRICE = 2500;
-const LOGISTICS_FEE = 3000;
+const CHAIR_PRICE = 2500; // per dozen
+const LOGISTICS_FEE = 3000; // per booking
 
-const ERCAS_BASE_URL = process.env.NEXT_PUBLIC_ERCAS_BASE_URL;
-
-const USE_MOCK_PAYMENT = false; // Set to false to use real Ercas API
+const MAX_TEXT = 120;
 
 interface BookingResult {
     success: boolean;
@@ -21,61 +34,104 @@ interface BookingResult {
     error?: string;
 }
 
-interface VerifyResult {
+interface VerifyResult extends Partial<PaymentStatusView> {
     success: boolean;
-    data?: any;
     error?: string;
-    stationsBooked?: string[];
+}
+
+function text(formData: FormData, field: string): string {
+    return String(formData.get(field) ?? '').trim();
 }
 
 export async function initiateBooking(formData: FormData, requestedStations: string[]): Promise<BookingResult> {
-    const email = normalizeEmail(String(formData.get('email') ?? ''));
-    const matricNumber = normalizeMatric(String(formData.get('matricNumber') ?? ''));
-    const tentName = (formData.get('tentName') as string).trim();
-    const name = formData.get('name') as string;
-    const phone = formData.get('phone') as string;
+    // --- Validate input. Never trust the client. ---
+    const email = normalizeEmail(text(formData, 'email'));
+    const matricNumber = normalizeMatric(text(formData, 'matricNumber'));
+    const tentName = text(formData, 'tentName');
+    const name = text(formData, 'name');
+    const department = text(formData, 'department');
+    const phone = normalizePhone(text(formData, 'phone'));
+    const chairs = parseExtraCount(formData.get('chairs'));
+    const tables = parseExtraCount(formData.get('tables'));
 
-    // Parse Rental Data
-    const chairs = parseInt(formData.get('chairs') as string) || 0;
-    const tables = parseInt(formData.get('tables') as string) || 0;
-
-    const BASE_URL = process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000';
-
-    // Don't trust the client: drop duplicate IDs and cap the tents per request.
     const selectedStations = Array.from(new Set(
-        (Array.isArray(requestedStations) ? requestedStations : []).filter(id => typeof id === 'string' && id.includes('::'))
+        (Array.isArray(requestedStations) ? requestedStations : [])
+            .filter(id => typeof id === 'string' && /^[^:]+::[^:]+$/.test(id) && id.length <= 100)
     ));
 
-    if (!email || !name || !tentName || !matricNumber || selectedStations.length === 0) {
-        return { success: false, error: "Missing required fields" };
+    if (!email || !name || !tentName || !matricNumber || !department || selectedStations.length === 0) {
+        return { success: false, error: "Please fill in every field and pick at least one tent." };
     }
-
+    if ([name, tentName, department, matricNumber].some(v => v.length > MAX_TEXT)) {
+        return { success: false, error: `Each field must be at most ${MAX_TEXT} characters.` };
+    }
+    if (!isSaneEmail(email)) {
+        return { success: false, error: "Please enter a valid email address." };
+    }
+    if (!phone) {
+        return { success: false, error: "Please enter a valid phone number (digits only, 10 to 15 of them)." };
+    }
+    if (chairs === null || tables === null) {
+        return { success: false, error: `Chairs and tables must be whole numbers from 0 to ${MAX_EXTRAS}.` };
+    }
     if (selectedStations.length > MAX_TENTS_PER_PERSON) {
         return { success: false, error: `You can book at most ${MAX_TENTS_PER_PERSON} tents.` };
     }
 
-    if (!USE_MOCK_PAYMENT && !process.env.ERCAS_SECRET_KEY) {
-        console.error("CRITICAL: ERCAS_SECRET_KEY is missing from environment variables.");
+    const ERCAS_BASE_URL = process.env.NEXT_PUBLIC_ERCAS_BASE_URL;
+    if (!process.env.ERCAS_SECRET_KEY || !ERCAS_BASE_URL) {
+        console.error("CRITICAL: ERCAS_SECRET_KEY or NEXT_PUBLIC_ERCAS_BASE_URL is missing.");
         return { success: false, error: "Server Configuration Error" };
     }
+    const BASE_URL = process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000';
 
-    // Server-Side Calculation
-    const seatTotal = selectedStations.length * TENT_PRICE;
-    const rentalCost = (chairs * CHAIR_PRICE) + (tables * TABLE_PRICE);
-    const totalAmount = seatTotal + rentalCost + LOGISTICS_FEE;
+    // --- Price, worked out on the server only ---
+    const fees = {
+        tents: selectedStations.length * TENT_PRICE,
+        chairs: chairs * CHAIR_PRICE,
+        tables: tables * TABLE_PRICE,
+        logistics: LOGISTICS_FEE,
+    };
+    const amountExpected = fees.tents + fees.chairs + fees.tables + fees.logistics;
 
     const paymentReference = `TESA-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const now = Date.now();
 
+    const booking: BookingRecord = {
+        paymentReference,
+        stations: selectedStations,
+        email,
+        matricNumber,
+        name,
+        phone,
+        tentName,
+        department,
+        chairs,
+        tables,
+        fees,
+        amountExpected,
+        currency: BOOKING_CURRENCY,
+        status: 'pending',
+        createdAt: now,
+        updatedAt: now,
+        ercasTransactionRef: null,
+        receiptSentAt: null,
+    };
+
+    // --- Lock the stations and save the booking record, atomically ---
     try {
-        // Every venue's ID. The web SDK's transaction.get() takes document refs only, so list them first.
+        // The web SDK's transaction.get() takes document refs only, so list the venue IDs first.
         const sectionIds = (await getDocs(collection(db, 'sections'))).docs.map(d => d.id);
 
         await runTransaction(db, async (transaction) => {
-            // 0. Booking limit (src/lib/bookingLimit.ts): read every venue inside the
-            // transaction so the count and the lock below commit together.
+            // Every read happens before any write (Firestore requires it).
             const sectionSnaps = await Promise.all(sectionIds.map(id => transaction.get(doc(db, 'sections', id))));
+            const venues = new Map<string, Venue>();
+            sectionSnaps.forEach(s => { if (s.exists()) venues.set(s.id, s.data() as Venue); });
+
+            // Booking limit (src/lib/bookingLimit.ts), counted in the same transaction as the lock.
             const limit = checkBookingLimit(
-                sectionSnaps.filter(s => s.exists()).map(s => (s.data() as Venue).stations || []),
+                Array.from(venues.values()).map(v => v.stations || []),
                 email,
                 matricNumber,
                 selectedStations.length,
@@ -85,310 +141,159 @@ export async function initiateBooking(formData: FormData, requestedStations: str
                 throw new Error(limit.message);
             }
 
-            // 1. Group selections by venue
-            const venueReads: { [slug: string]: string[] } = {};
+            const bySlug: { [slug: string]: string[] } = {};
             selectedStations.forEach(id => {
                 const [slug, stationId] = id.split('::');
-                if (!venueReads[slug]) venueReads[slug] = [];
-                venueReads[slug].push(stationId);
+                (bySlug[slug] ??= []).push(stationId);
             });
 
-            // 2. Read and Validate (Target Venues)
-            // These were already read for the limit check; Firestore returns the same doc for a repeat get in one transaction.
-
-            for (const [slug, stationIds] of Object.entries(venueReads)) {
-                const venueRef = doc(db, 'sections', slug);
-                const venueDoc = await transaction.get(venueRef);
-
-                if (!venueDoc.exists()) throw new Error(`Venue ${slug} not found`);
-
-                const venueData = venueDoc.data() as Venue;
-                const stations = venueData.stations || [];
-
+            for (const [slug, stationIds] of Object.entries(bySlug)) {
+                const venue = venues.get(slug);
+                if (!venue) throw new Error(`Venue ${slug} not found`);
+                const stations = venue.stations || [];
                 for (const stationId of stationIds) {
                     const station = stations.find(s => s.id === stationId);
-                    if (!station) throw new Error(`Station ${stationId} not found`);
-
+                    if (!station) throw new Error(`Tent ${stationId} not found`);
                     if (station.status !== 'available') {
-                        throw new Error(`Station ${stationId} is no longer available.`);
+                        throw new Error(`Tent ${stationId} is no longer available.`);
                     }
                 }
             }
 
-            // 3. Update (Locking)
-            for (const [slug, stationIds] of Object.entries(venueReads)) {
-                const venueRef = doc(db, 'sections', slug);
-                const venueDoc = await transaction.get(venueRef);
-                const venueData = venueDoc.data() as Venue;
-                const stations = venueData.stations || [];
-
-                const updatedStations = stations.map(s => {
-                    if (stationIds.includes(s.id)) {
-                        return {
-                            ...s,
-                            status: 'locked',
-                            lockedAt: Date.now(),
-                            bookedBy: {
-                                email,
-                                name,
-                                phone,
-                                matricNumber,
-                                tentName,
-                                rentals: {
-                                    chairs,
-                                    tables
-                                },
-                                fees: {
-                                    base: 0,
-                                    logistics: LOGISTICS_FEE,
-                                    rentalTotal: rentalCost
-                                }
-                            },
-                            paymentReference: paymentReference
-                        } as Station;
-                    }
-                    return s;
-                });
-
-                transaction.update(venueRef, { stations: updatedStations });
+            const bookedBy = bookedByFromBooking(booking);
+            const lockedAt = Date.now();
+            for (const [slug, stationIds] of Object.entries(bySlug)) {
+                const stations = venues.get(slug)!.stations || [];
+                const updated = stations.map(s => stationIds.includes(s.id)
+                    ? ({ ...s, status: 'locked', lockedAt, bookedBy, paymentReference } as Station)
+                    : s);
+                transaction.update(doc(db, 'sections', slug), { stations: updated });
             }
+
+            transaction.set(doc(db, BOOKINGS_COLLECTION, paymentReference), booking);
         });
+    } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        console.error("Booking lock failed:", message);
+        return { success: false, error: message };
+    }
 
-        // --- MOCK MODE ---
-        if (USE_MOCK_PAYMENT) {
-            console.log("⚠️ MOCK MODE: Simulating payment initiation...");
-            await new Promise(resolve => setTimeout(resolve, 1000));
-            return {
-                success: true,
-                paymentUrl: `${BASE_URL}/payment/callback?transactionRef=${paymentReference}&mock=true`
-            };
-        }
+    // --- Ercas: create the checkout ---
+    let description = `Convocation Booking - ${selectedStations.length} Tents (${tentName})`;
+    if (chairs > 0) description += `, ${chairs} Dozen Chairs`;
+    if (tables > 0) description += `, ${tables} Tables`;
+    description += ` + Logistics & Fees`;
 
-        let description = `Convocation Booking - ${selectedStations.length} Tents (${tentName})`;
-        if (chairs > 0) description += `, ${chairs} Dozen Chairs`;
-        if (tables > 0) description += `, ${tables} Tables`;
-        description += ` + Logistics & Fees`;
+    const payload = {
+        amount: amountExpected,
+        paymentReference,
+        paymentMethods: "card,bank-transfer,ussd,qrcode",
+        customerName: name,
+        customerEmail: email,
+        customerPhoneNumber: phone,
+        redirectUrl: `${BASE_URL}/payment/callback`,
+        currency: BOOKING_CURRENCY,
+        description,
+        // Returned by Ercas in verify and webhooks: a second way to tie the payment to us.
+        metadata: { paymentReference },
+    };
 
-        // 4. Ercas Pay Integration
-        const payload = {
-            amount: totalAmount,
-            paymentReference: paymentReference,
-            paymentMethods: "card,bank-transfer,ussd,qrcode",
-            customerName: name,
-            customerEmail: email,
-            customerPhoneNumber: phone,
-            redirectUrl: `${BASE_URL}/payment/callback`,
-            currency: "NGN",
-            description: description
-        };
+    let checkoutUrl: string | null = null;
+    let transactionRef: string | null = null;
+    let failure = "Payment initialization failed";
 
-        const targetUrl = `${ERCAS_BASE_URL}/payment/initiate`;
-        console.log("DEBUG: Ercas URL:", targetUrl);
-        // console.log("DEBUG: Auth Header:", `Bearer ${process.env.ERCAS_SECRET_KEY?.substring(0, 5)}...`);
-
-        const response = await fetch(targetUrl, {
+    try {
+        const response = await fetch(`${ERCAS_BASE_URL}/payment/initiate`, {
             method: 'POST',
             headers: {
                 'Authorization': `Bearer ${process.env.ERCAS_SECRET_KEY}`,
                 'Content-Type': 'application/json',
                 'Accept': 'application/json'
             },
-            body: JSON.stringify(payload)
+            body: JSON.stringify(payload),
+            cache: 'no-store',
+            signal: AbortSignal.timeout(20_000),
         });
 
         const rawText = await response.text();
-        // console.log("DEBUG: Raw Response Body:", rawText.substring(0, 500));
-
-        let data;
+        let data: { requestSuccessful?: boolean; responseMessage?: string; responseBody?: Record<string, unknown> } | null = null;
         try {
             data = JSON.parse(rawText);
-        } catch (e) {
-            console.error("DEBUG: Failed to parse JSON:", e);
-            console.error("DEBUG: HTML Content snippet:", rawText.substring(0, 200));
-            return { success: false, error: `API returned HTML instead of JSON. See server logs for details.` };
+        } catch {
+            console.error(`Ercas initiate returned non-JSON (HTTP ${response.status}) for ${paymentReference}`);
         }
 
-        if (!response.ok || !data.requestSuccessful) {
-            console.log("DEBUG: Ercas Payment Failed");
-            console.log("DEBUG: Response Status:", response.status, response.statusText);
-            console.error("Ercas Init Error:", data);
-            return { success: false, error: data.responseMessage || "Payment initialization failed" };
+        const body = data?.responseBody;
+        if (response.ok && data?.requestSuccessful && body) {
+            const echoedRef = body.paymentReference;
+            const url = body.checkoutUrl;
+            const txRef = body.transactionReference;
+            if (echoedRef !== undefined && echoedRef !== paymentReference) {
+                console.error(`Ercas initiate echoed a different paymentReference for ${paymentReference}`);
+            } else if (typeof url !== 'string' || !url.startsWith('https://')) {
+                console.error(`Ercas initiate returned no usable checkoutUrl for ${paymentReference}`);
+            } else if (!isPlausibleErcasRef(txRef)) {
+                console.error(`Ercas initiate returned no transactionReference for ${paymentReference}`);
+            } else {
+                checkoutUrl = url;
+                transactionRef = txRef;
+            }
+        } else if (data) {
+            console.error(`Ercas initiate refused ${paymentReference} (HTTP ${response.status}): ${data.responseMessage ?? ''}`);
+            if (data.responseMessage) failure = data.responseMessage;
         }
-
-        return { success: true, paymentUrl: data.responseBody.checkoutUrl };
-
-    } catch (e: any) {
-        console.error("Booking Error:", e);
-        return { success: false, error: e.message };
+    } catch (e) {
+        console.error(`Ercas initiate error for ${paymentReference}:`, e instanceof Error ? e.message : e);
     }
+
+    if (checkoutUrl && transactionRef) {
+        try {
+            // Verification will only accept a payment carrying this reference.
+            await updateDoc(doc(db, BOOKINGS_COLLECTION, paymentReference), { ercasTransactionRef: transactionRef, updatedAt: Date.now() });
+            return { success: true, paymentUrl: checkoutUrl };
+        } catch (e) {
+            console.error(`Could not save Ercas reference for ${paymentReference}:`, e instanceof Error ? e.message : e);
+        }
+    }
+
+    // The student never got a checkout link, so nothing can be paid: free the tents now.
+    try {
+        await failBooking(paymentReference, 'INITIATE_FAILED');
+    } catch (e) {
+        console.error(`Could not release ${paymentReference} after initiate failure:`, e instanceof Error ? e.message : e);
+    }
+    return { success: false, error: failure };
 }
 
+/**
+ * Called by /payment/callback after Ercas redirects the student back.
+ * Everything is decided from our `bookings` record and Ercas's own verify
+ * response; `transRef` from the URL is only a fallback hint. Idempotent.
+ */
 export async function verifyTransaction(merchantReference: string, ercasReference?: string): Promise<VerifyResult> {
-    if (!merchantReference) return { success: false, error: "No reference provided" };
+    if (typeof merchantReference !== 'string' || !PAYMENT_REFERENCE_RE.test(merchantReference)) {
+        return { success: false, status: 'not_found', error: "Invalid payment reference" };
+    }
 
     try {
-        let isPaymentSuccessful = false;
-        let apiData: any = {};
-
-        // 1. Verify (Mock or Real)
-        if (USE_MOCK_PAYMENT) {
-            console.log("⚠️ MOCK MODE: Simulating verification... Success!");
-            await new Promise(resolve => setTimeout(resolve, 500));
-            isPaymentSuccessful = true;
-            apiData = {
-                requestSuccessful: true,
-                responseBody: {
-                    amount: 13000,
-                    customerName: "Mock Customer",
-                    transactionStatus: "success"
-                }
-            };
-        } else {
-            const refToVerify = ercasReference || merchantReference;
-            const verifyUrl = `${ERCAS_BASE_URL}/payment/transaction/verify/${refToVerify}`;
-            console.log("DEBUG: Verifying at:", verifyUrl);
-
-            const response = await fetch(verifyUrl, {
-                method: 'GET',
-                headers: {
-                    'Authorization': `Bearer ${process.env.ERCAS_SECRET_KEY}`,
-                    'Accept': 'application/json'
-                }
-            });
-
-            console.log("DEBUG: Verify Status:", response.status);
-            const rawText = await response.text();
-            console.log("DEBUG: Verify Response Body:", rawText);
-
-            try {
-                const data = JSON.parse(rawText);
-                apiData = data;
-
-                // --- CRITICAL FIX: Handle Case Sensitivity ---
-                // ErcasPay returns "SUCCESSFUL" (uppercase) but code was checking "success" (lowercase)
-                const status = data.responseBody?.status?.toLowerCase() || '';
-                const txStatus = data.responseBody?.transactionStatus?.toLowerCase() || '';
-                const payStatus = data.responseBody?.paymentStatus?.toLowerCase() || '';
-
-                isPaymentSuccessful = response.ok &&
-                    data.requestSuccessful &&
-                    (status === 'success' || status === 'successful' ||
-                        txStatus === 'success' || txStatus === 'successful' ||
-                        payStatus === 'success' || payStatus === 'successful');
-
-            } catch (e) {
-                console.error("DEBUG: Failed to parse Verify JSON:", e);
-                isPaymentSuccessful = false;
-            }
+        const view = await confirmPayment(merchantReference, 'callback', ercasReference ?? null);
+        switch (view.status) {
+            case 'paid':
+                return { success: true, ...view };
+            case 'needs_attention':
+                // Money received: show it as received, not as a failure.
+                return { success: true, ...view };
+            case 'not_found':
+                return { success: false, ...view, error: "No booking found for this reference." };
+            case 'pending':
+                return { success: false, ...view, error: "We're still confirming your payment with Ercas. Please refresh in a moment." };
+            case 'failed':
+                return { success: false, ...view, error: "Payment failed or was cancelled. Your tents have been released." };
+            case 'expired':
+                return { success: false, ...view, error: "This booking expired before a payment was confirmed. If you were charged, please contact the organisers with your reference." };
         }
-
-        // 2. Find relevant DB records
-        const sectionsRef = collection(db, 'sections');
-        const snapshot = await getDocs(sectionsRef);
-
-        const batch = writeBatch(db);
-        let foundStations = false;
-        const bookedStationIds: string[] = [];
-        let purchaserEmail = '';
-        let purchaserName = '';
-        let tentName = '';
-        let rentalCounts: any = null;
-        let feeDetails: any = null;
-
-        snapshot.docs.forEach(docSnap => {
-            const venue = docSnap.data() as Venue;
-            const stations = venue.stations || [];
-
-            // Check if any station in this venue matches the reference
-            const stationsToUpdate = stations.filter(s => s.paymentReference === merchantReference);
-
-            if (stationsToUpdate.length > 0) {
-                foundStations = true;
-
-                const newStations = stations.map(s => {
-                    if (s.paymentReference === merchantReference) {
-                        bookedStationIds.push(`${venue.name} - Seat ${s.id}`);
-                        if (s.bookedBy) {
-                            purchaserEmail = s.bookedBy.email;
-                            purchaserName = s.bookedBy.name;
-                            if (s.bookedBy.tentName) {
-                                tentName = s.bookedBy.tentName;
-                            }
-                            if (s.bookedBy.rentals) {
-                                rentalCounts = s.bookedBy.rentals;
-                            }
-                            if (s.bookedBy.fees) {
-                                feeDetails = s.bookedBy.fees;
-                            } else if (s.bookedBy.rentals && (s.bookedBy.rentals as any).logisticsFee) {
-                                // Fallback for old records
-                                feeDetails = {
-                                    logistics: (s.bookedBy.rentals as any).logisticsFee
-                                };
-                            }
-                        }
-
-                        if (isPaymentSuccessful) {
-                            return {
-                                ...s,
-                                status: 'booked'
-                            } as Station;
-                        } else {
-                            // Revert to available and safely remove booking fields
-                            // Destructuring ensures we don't pass 'undefined' values to Firestore
-                            // eslint-disable-next-line @typescript-eslint/no-unused-vars
-                            const { lockedAt, lockedBy, bookedBy, paymentReference, ...rest } = s;
-                            return {
-                                ...rest,
-                                status: 'available'
-                            } as Station;
-                        }
-                    }
-                    return s;
-                });
-
-                batch.update(docSnap.ref, { stations: newStations });
-            }
-        });
-
-        if (!foundStations) {
-            return { success: false, error: "No booking found for this reference" };
-        }
-
-        await batch.commit();
-
-        if (isPaymentSuccessful) {
-            // Send Email
-            if (purchaserEmail) {
-                await sendReceipt({
-                    email: purchaserEmail,
-                    name: purchaserName || apiData.responseBody?.customerName || "Customer",
-                    bookingDetails: bookedStationIds,
-                    transactionRef: merchantReference,
-                    amount: apiData.responseBody?.amount || 0,
-                    date: new Date().toLocaleDateString(),
-                    chairs: rentalCounts?.chairs || 0,
-                    tables: rentalCounts?.tables || 0,
-                    baseFee: feeDetails?.base || 0,
-                    logisticsFee: feeDetails?.logistics || 0,
-                    tentName: tentName
-                });
-            }
-
-            return {
-                success: true,
-                stationsBooked: bookedStationIds,
-                data: {
-                    ...apiData.responseBody,
-                    // Force the transaction reference to be available at the top level
-                    transactionReference: merchantReference || apiData.responseBody?.tx_reference || apiData.responseBody?.paymentReference
-                }
-            };
-        } else {
-            return { success: false, error: "Payment verification failed or was declined." };
-        }
-
-    } catch (e: any) {
-        console.error("Verification Error:", e);
-        return { success: false, error: e.message };
+    } catch (e) {
+        console.error("Verification error for", merchantReference, e instanceof Error ? e.message : e);
+        return { success: false, status: 'pending', error: "We couldn't check your payment just now. Please refresh in a moment." };
     }
 }

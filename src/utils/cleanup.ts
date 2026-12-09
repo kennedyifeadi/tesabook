@@ -1,57 +1,20 @@
 'use server';
 
-import { db } from '@/lib/firebase';
-import { collection, getDocs, writeBatch } from 'firebase/firestore';
-import { Venue, Station } from '@/types/venue';
-import { LOCK_TIMEOUT_MS } from '@/utils/constants';
+import { expireStaleBookings } from '@/lib/paymentConfirm';
 
+/**
+ * Frees the stations of bookings that stayed `pending` past LOCK_TIMEOUT_MS.
+ * Driven by the `bookings` records, not by station timestamps: it never touches
+ * a booked station, or a station whose booking is paid or still in time.
+ * Each booking is checked with Ercas one last time first, so a payment that
+ * did go through is confirmed instead of released.
+ */
 export async function releaseExpiredLocks() {
     try {
-        const sectionsRef = collection(db, 'sections');
-        const snapshot = await getDocs(sectionsRef);
-        const batch = writeBatch(db);
-        let updatesCount = 0;
-        const now = Date.now();
-
-        snapshot.docs.forEach(docSnap => {
-            const venue = docSnap.data() as Venue;
-            const stations = venue.stations || [];
-            let needsUpdate = false;
-
-            const newStations = stations.map(s => {
-                // Check if LOCKED and expired
-                if (s.status === 'locked' && s.lockedAt && (now - s.lockedAt > LOCK_TIMEOUT_MS)) {
-                    needsUpdate = true;
-                    // Reset to available
-                    // We must NOT return undefined for fields if we want them gone?
-                    // Actually, in Firestore update, we replace the object in the array.
-                    // So returning a clean object without those keys is fine.
-                    const cleanStation: Station = {
-                        id: s.id,
-                        status: 'available'
-                    };
-                    return cleanStation;
-                }
-                return s;
-            });
-
-            if (needsUpdate) {
-                batch.update(docSnap.ref, { stations: newStations });
-                updatesCount++;
-            }
-        });
-
-        if (updatesCount > 0) {
-            await batch.commit();
-            console.log(`Released expired locks in ${updatesCount} venues.`);
-        } else {
-            console.log("No expired locks found.");
-        }
-
-        return { success: true, venuesUpdated: updatesCount };
-
+        const { checked, expired } = await expireStaleBookings();
+        return { success: true, checked, expired };
     } catch (error) {
-        console.error("Error releasing locks:", error);
-        return { success: false, error };
+        console.error("Error releasing locks:", error instanceof Error ? error.message : error);
+        return { success: false };
     }
 }
