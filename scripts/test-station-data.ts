@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import type { Station } from '../src/types/venue';
 import { hasPrivateFields, joinStations, splitStations } from '../src/lib/stationData';
 import { planVenueMigration, type RawStation } from '../src/lib/stationMigration';
+import { CHAIR_PRICE_PER_DOZEN, LOGISTICS_FEE, TABLE_PRICE, TENT_PRICE } from '../src/utils/pricing';
 
 const NOW = 1_800_000_000_000;
 const REF = 'TESA-1800000000000-42';
@@ -116,7 +117,7 @@ test('booked stations with no booking record become one paid booking per referen
     assert.deepEqual(b.bookedStations, ['hall-a::1', 'hall-a::2']);
     assert.equal(b.email, 'ada@example.com');
     assert.equal(b.matricNumber, 'U2019/123456');
-    assert.equal(b.amountExpected, 2 * 6500 + 2 * 2500 + 2000 + 3000);
+    assert.equal(b.amountExpected, 2 * TENT_PRICE + 2 * CHAIR_PRICE_PER_DOZEN + TABLE_PRICE + LOGISTICS_FEE);
     assert.equal(b.createdAt, NOW - 5000);
     assert.equal(b.receiptSentAt, NOW, 'never re-send a receipt for an old booking');
     assert.equal(b.migratedAt, NOW);

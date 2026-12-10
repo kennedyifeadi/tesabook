@@ -121,7 +121,7 @@ export const BookingReceipt = ({
                                 )}
                                 {logisticsFee > 0 && (
                                     <li className="text-[14px] font-medium text-black mb-1">
-                                        Logistics Fee: ₦{logisticsFee.toLocaleString()}
+                                        Logistics and cleaning: ₦{logisticsFee.toLocaleString()}
                                     </li>
                                 )}
                             </ul>
@@ -173,12 +173,12 @@ BookingReceipt.PreviewProps = {
     customerName: "Ada Obi",
     bookingDetails: ["Sample Venue - Seat 5", "Sample Venue - Seat 6"],
     transactionRef: "TESA-PREVIEW-0001",
-    amount: 20500,
+    amount: 28000,
     date: "December 9, 2026",
     chairs: 1,
     tables: 1,
-    baseFee: 13000,
-    logisticsFee: 3000,
+    baseFee: 16000,
+    logisticsFee: 5500,
     tentName: "Team Preview",
 } satisfies BookingReceiptProps;
 
