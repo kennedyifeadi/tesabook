@@ -55,6 +55,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 
     if (url === 'https://ercas.mock/payment/initiate') {
         const body = JSON.parse(String(init?.body));
+        if (body.customerName === 'Refuse Me') return json({ requestSuccessful: false, responseMessage: 'Merchant config error E-1042' }, 400);
         const transactionReference = `ERCS|20261209|${++txCounter}${String(body.paymentReference).replace(/\D/g, '').slice(-8)}`;
         ercasTx.set(transactionReference, { paymentReference: body.paymentReference, amount: body.amount });
         return json({ requestSuccessful: true, responseBody: { paymentReference: body.paymentReference, checkoutUrl: 'https://checkout.mock/pay', transactionReference } });
@@ -139,6 +140,24 @@ async function main() {
         assert.equal(b.status, 'pending');
         assert.match(b.ercasTransactionRef, /^ERCS\|/);
         assert.equal(b.email, 'ada@example.com');
+    });
+
+    await test('the amount sent to Ercas uses the current prices (2 canopies, 1 dozen chairs)', async () => {
+        // Written out on purpose: a price change must be a deliberate edit here too.
+        // 2 x 8,000 canopy + 1 x 3,500 chairs + 0 tables + 5,500 logistics and cleaning
+        const sent = Array.from(ercasTx.values()).find(t => t.paymentReference === adaRef)!;
+        assert.equal(sent.amount, 25000);
+        const b = await bookingDoc(adaRef);
+        assert.equal(b.amountExpected, 25000);
+        assert.deepEqual(b.fees, { tents: 16000, chairs: 3500, tables: 0, logistics: 5500 });
+    });
+
+    await test('Ercas refusing the checkout: plain message for the student, tent freed at once', async () => {
+        const r = await initiateBooking(form({ ...BEN, name: 'Refuse Me', email: 'refuse@example.com', matricNumber: 'U2019/333333' }), ['hall-b::4']);
+        assert.equal(r.success, false);
+        assert.match(r.error ?? '', /nothing was charged and your tent is still free/);
+        assert.doesNotMatch(r.error ?? '', /E-1042/, 'Ercas wording stays in the log');
+        assert.equal((await section('hall-b'))[3].status, 'available');
     });
 
     await test('booking limit by email (query in the transaction) refuses a 4th tent', async () => {
