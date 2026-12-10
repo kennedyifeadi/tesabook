@@ -83,15 +83,9 @@ export default function TentCounter() {
     return (
         <section id="live" aria-labelledby="live-title" className="py-20 sm:py-28">
             <div className="site-wrap">
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                    <h2 id="live-title" className="text-[clamp(1.5rem,2.4vw,2rem)] font-semibold tracking-[-0.02em]">
-                        Tents booked so far
-                    </h2>
-                    <p className="inline-flex items-center gap-2 rounded-full border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-600">
-                        <span className="live-dot relative size-2 rounded-full bg-emerald-500" aria-hidden />
-                        Updates live
-                    </p>
-                </div>
+                <h2 id="live-title" className="text-[clamp(1.5rem,2.4vw,2rem)] font-semibold tracking-[-0.02em]">
+                    Tents booked so far
+                </h2>
 
                 <div className="mt-8 grid gap-8 md:grid-cols-12 md:items-end md:gap-10">
                     <p className="md:col-span-7">

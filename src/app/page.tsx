@@ -20,7 +20,7 @@ export const metadata: Metadata = {
     openGraph: {
         title: 'TESA Induction 2027: tent booking',
         description: 'Graduateship Induction Ceremony, Wednesday 6 January 2027, 10:00am, Faculty of Technology Large Lecture Theatre, University of Ibadan.',
-        images: [{ url: '/images/induction-flyer.jpg', width: 1280, height: 904 }],
+        images: [{ url: '/images/induction-flyer.jpg', width: 1149, height: 810 }],
     },
 };
 
