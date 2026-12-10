@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { ArrowRight, Download } from 'lucide-react';
 import SiteNav from '@/components/SiteNav';
 import HeroStage from '@/components/landing/HeroStage';
+import TentCounter from '@/components/landing/TentCounter';
 import { ceremony, formatPhone, phoneHref, programme, rsvp, type Person } from '@/data/induction';
 import { seedVenues } from '@/data/venues';
 import { MAX_TENTS_PER_PERSON } from '@/lib/bookingLimit';
@@ -101,6 +102,9 @@ export default function LandingPage() {
                         </a>
                     </div>
                 </HeroStage>
+
+                {/* Live count of booked tents. */}
+                <TentCounter />
 
                 {/* The ceremony: every detail from the flyer. */}
                 <section id="ceremony" className="scroll-mt-20 py-24 sm:py-32">
