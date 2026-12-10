@@ -120,7 +120,7 @@ function CallbackContent() {
                     <p className="text-slate-600 mb-6">{message}</p>
                     {reference && <p className="text-xs text-slate-400 mb-4">Ref: {reference}</p>}
                     <button
-                        onClick={() => router.push('/')}
+                        onClick={() => router.push('/book')}
                         className="w-full py-3 px-4 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-medium transition-colors"
                     >
                         Try Again
@@ -151,7 +151,7 @@ function CallbackContent() {
                         <p><span className="font-semibold">Ref:</span> {result?.paymentReference}</p>
                     </div>
                     <button
-                        onClick={() => router.push('/')}
+                        onClick={() => router.push('/book')}
                         className="w-full py-3 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium transition-colors"
                     >
                         Return to Home
@@ -183,7 +183,7 @@ function CallbackContent() {
                     <p><span className="font-semibold">Ref:</span> {result?.paymentReference}</p>
                 </div>
                 <button
-                    onClick={() => router.push('/')}
+                    onClick={() => router.push('/book')}
                     className="w-full py-3 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium transition-colors"
                 >
                     Return to Home

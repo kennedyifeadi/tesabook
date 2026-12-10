@@ -3,4 +3,198 @@
 @theme {
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
+
+  /* Navy from the induction flyer, close to the booking pages' indigo. */
+  --color-brand: #1e2a6e;
+  --color-brand-deep: #141d52;
+  --color-brand-soft: #eef0f8;
+}
+
+/*
+ * The screen-edge margin shared by the top bar at rest and the hero photo, so the
+ * logo lines up with the photo's left edge: 20px on a phone, 64px on a laptop.
+ */
+:root {
+  --gutter: clamp(1.25rem, 4.5vw, 4rem);
+}
+
+/*
+ * One content width for every landing section and the top bar at rest, so all
+ * left and right edges line up: 80% of the screen on larger screens (the inset
+ * hero picture), the screen less 20px each side on a phone.
+ */
+@utility site-wrap {
+  width: min(75rem, calc(100% - 2.5rem));
+  margin-inline: auto;
+
+  @media (width >= 48rem) {
+    width: min(75rem, 80%);
+  }
+}
+
+/* Buttons step up on hover and press on click. */
+@utility btn-step {
+  transition-property: transform, background-color, box-shadow, color;
+  transition-duration: 200ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+
+  &:hover {
+    transform: translateY(-1px);
+  }
+
+  &:active {
+    transform: translateY(0) scale(0.98);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &:hover,
+    &:active {
+      transform: none;
+    }
+  }
+}
+
+/* Text links draw an underline on hover. */
+@utility link-draw {
+  background-image: linear-gradient(currentColor, currentColor);
+  background-repeat: no-repeat;
+  background-position: 0 100%;
+  background-size: 0% 1px;
+  transition: background-size 300ms cubic-bezier(0.22, 1, 0.36, 1), color 200ms;
+
+  &:hover,
+  &:focus-visible {
+    background-size: 100% 1px;
+  }
+}
+
+.nav-link > span {
+  background-image: linear-gradient(currentColor, currentColor);
+  background-repeat: no-repeat;
+  background-position: 0 100%;
+  background-size: 0% 1px;
+  transition: background-size 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nav-link:hover > span,
+.nav-link[aria-current="page"] > span {
+  background-size: 100% 1px;
+}
+
+/*
+ * The hero (src/components/landing/HeroStage.tsx). The section is taller than the
+ * screen so the pinned panel has room to open: from inset on the site-wrap lines
+ * with rounded corners (--p = 0) to the full screen (--p = 1).
+ */
+.hero-stage {
+  --p: 0;
+  --top0: 88px; /* the top bar (72px) plus a 16px gap */
+  --side0: var(--gutter);
+  --bottom0: 16px;
+  --radius0: 24px;
+  position: relative;
+  height: 190svh;
+}
+
+@media (width >= 48rem) {
+  .hero-stage {
+    --bottom0: 24px;
+    --radius0: 32px;
+  }
+}
+
+.hero-stage__pin {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  overflow: hidden;
+}
+
+.hero-stage__panel {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: #0f172a;
+  clip-path: inset(
+    calc(var(--top0) * (1 - var(--p)))
+    calc(var(--side0) * (1 - var(--p)))
+    calc(var(--bottom0) * (1 - var(--p)))
+    calc(var(--side0) * (1 - var(--p)))
+    round calc(var(--radius0) * (1 - var(--p)))
+  );
+}
+
+.hero-stage__photo {
+  transform: scale(calc(1.08 - var(--p) * 0.08));
+  transform-origin: 50% 45%;
+  will-change: transform;
+}
+
+/* Darkens the middle of the photo so the white heading reads over a busy picture. */
+.hero-stage__shade {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 70% 55% at 50% 52%, rgb(8 12 36 / 0.62) 0%, rgb(8 12 36 / 0.38) 55%, rgb(8 12 36 / 0.18) 100%),
+    linear-gradient(to bottom, rgb(8 12 36 / 0.25) 0%, rgb(8 12 36 / 0) 30%, rgb(8 12 36 / 0) 70%, rgb(8 12 36 / 0.3) 100%);
+}
+
+/* The heading sits in the middle of the panel as it first shows (below the top bar). */
+.hero-stage__copy {
+  position: absolute;
+  inset: var(--top0) 0 var(--bottom0) 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding-inline: 1.75rem;
+  text-align: center;
+  color: #fff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-stage {
+    height: 100svh;
+  }
+  .hero-stage__photo {
+    transform: none;
+  }
+}
+
+/* The hero enters once on load. */
+@keyframes enter-up {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes enter-frame {
+  from {
+    opacity: 0;
+    transform: translateY(24px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.enter {
+  animation: enter-up 700ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--i, 0) * 90ms);
+}
+
+.enter-frame {
+  animation: enter-frame 1000ms cubic-bezier(0.22, 1, 0.36, 1) 250ms both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .enter,
+  .enter-frame {
+    animation: none;
+  }
 }
