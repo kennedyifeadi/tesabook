@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "npx tsx scripts/test-booking-limit.ts && npx tsx scripts/test-payment-logic.ts && npx tsx scripts/test-station-data.ts",
+    "test": "npx tsx scripts/test-booking-limit.ts && npx tsx scripts/test-payment-logic.ts && npx tsx scripts/test-station-data.ts && npx tsx scripts/test-attention.ts",
     "test:emulator": "npx -y firebase-tools@13 emulators:exec --only firestore --project demo-tesabook \"npx tsx scripts/test-firestore-rules.ts && npx tsx scripts/test-server-emulator.ts\""
   },
   "dependencies": {

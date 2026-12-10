@@ -102,7 +102,7 @@ async function main() {
     const { adminDb } = await import('../src/lib/firebaseAdmin');
     const { initiateBooking, verifyTransaction } = await import('../src/actions/payment');
     const { expireStaleBookings } = await import('../src/lib/paymentConfirm');
-    const { loadAdminVenues } = await import('../src/lib/adminData');
+    const { loadAdminVenues, loadAttentionItems } = await import('../src/lib/adminData');
     const cron = await import('../src/app/api/cron/cleanup/route');
     const { LOCK_TIMEOUT_MS } = await import('../src/utils/constants');
 
@@ -199,6 +199,30 @@ async function main() {
         assert.equal(s1.bookedBy?.email, 'ada@example.com');
         assert.deepEqual(s1.bookedBy?.rentals, { chairs: 1, tables: 0 });
         assert.equal(hallA.stations!.find(s => s.id === '3')!.bookedBy, undefined);
+    });
+
+    await test('admin needs-attention list: only flagged bookings, with venue names', async () => {
+        const flaggedRef = 'TESA-1700000000000-9';
+        await db.collection('bookings').doc(flaggedRef).set({
+            ...(await bookingDoc(adaRef)),
+            paymentReference: flaggedRef,
+            stations: ['hall-a::4', 'hall-b::2'],
+            status: 'needs_attention',
+            needsAttentionReason: 'stations_taken',
+            bookedStations: ['hall-a::4'],
+            unassignedStations: ['hall-b::2'],
+            amountPaid: 18500,
+            confirmedAt: Date.now(),
+        });
+        try {
+            const items = await loadAttentionItems(db);
+            assert.deepEqual(items.map(i => i.paymentReference), [flaggedRef], 'paid, pending and expired bookings are not listed');
+            assert.deepEqual(items[0].bookedTents, ['Hall A, Tent 4']);
+            assert.deepEqual(items[0].unassignedTents, ['Hall B, Tent 2']);
+            assert.equal(items[0].email, 'ada@example.com');
+        } finally {
+            await db.collection('bookings').doc(flaggedRef).delete();
+        }
     });
 
     await test('cron route refuses calls without the secret and runs with it', async () => {

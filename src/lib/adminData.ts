@@ -8,11 +8,23 @@ import { BOOKINGS_COLLECTION } from '@/lib/paymentConfirm';
 import { bookedByFromBooking } from '@/lib/paymentLogic';
 import { joinStations, SECTIONS_COLLECTION, STATION_HOLDS_COLLECTION, type HoldMap } from '@/lib/stationData';
 import type { BookedBy, BookingRecord, PublicStation, Venue } from '@/types/venue';
+import { buildAttentionList, type AttentionItem } from '@/lib/attention';
 
 /** A station not yet migrated may still carry its old bookedBy; used only when there is no booking record. */
 function legacyBookedBy(raw: PublicStation | undefined): BookedBy | undefined {
     const value = (raw as { bookedBy?: unknown } | undefined)?.bookedBy;
     return value && typeof value === 'object' ? (value as BookedBy) : undefined;
+}
+
+/** Paid bookings an admin has to finish by hand (src/lib/attention.ts), oldest first. */
+export async function loadAttentionItems(db: Firestore): Promise<AttentionItem[]> {
+    const [sections, flagged] = await Promise.all([
+        db.collection(SECTIONS_COLLECTION).select('name').get(),
+        db.collection(BOOKINGS_COLLECTION).where('status', '==', 'needs_attention').get(),
+    ]);
+    const venueNames: Record<string, string> = {};
+    sections.docs.forEach(d => { venueNames[d.id] = String(d.get('name') ?? d.id); });
+    return buildAttentionList(flagged.docs.map(d => d.data() as BookingRecord), venueNames);
 }
 
 /** Every venue, with `bookedBy` filled in on booked stations: the shape AdminDashboard reads. */

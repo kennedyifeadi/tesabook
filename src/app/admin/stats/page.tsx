@@ -3,13 +3,14 @@ import { LogOut } from 'lucide-react';
 import { getBookingStats } from '@/app/actions/stats';
 import { logout } from '@/app/admin/actions';
 import AdminDashboard from '@/components/AdminDashboard';
+import AttentionPanel from '@/components/AttentionPanel';
 import RefreshButton from '@/components/RefreshButton';
 import { requireAdminPage } from '@/lib/adminAuth';
 
 export default async function StatsPage() {
     await requireAdminPage();
 
-    const { stats, venues } = await getBookingStats();
+    const { stats, venues, attention } = await getBookingStats();
 
     return (
         <div className="min-h-screen bg-gray-50 p-8 pt-10">
@@ -32,6 +33,8 @@ export default async function StatsPage() {
                         </form>
                     </div>
                 </div>
+
+                <AttentionPanel items={attention} />
 
                 <Suspense fallback={<div className="text-center py-20 text-slate-500">Loading stats...</div>}>
                     <AdminDashboard stats={stats} venues={venues} />
