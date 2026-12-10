@@ -20,10 +20,8 @@ import {
     PAYMENT_REFERENCE_RE,
 } from '@/lib/paymentLogic';
 
-const TENT_PRICE = 6500;
-const TABLE_PRICE = 2000;
-const CHAIR_PRICE = 2500; // per dozen
-const LOGISTICS_FEE = 3000; // per booking
+// Prices come from the one price list the pages show (src/utils/pricing.ts).
+import { CHAIR_PRICE_PER_DOZEN as CHAIR_PRICE, LOGISTICS_FEE, TABLE_PRICE, TENT_PRICE } from '@/utils/pricing';
 
 const MAX_TEXT = 120;
 

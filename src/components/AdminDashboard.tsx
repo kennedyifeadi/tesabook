@@ -309,7 +309,7 @@ export default function AdminDashboard({ venues }: AdminDashboardProps) {
                                                 <span className="font-medium">{formatCurrency(selectedBooking.rentalTotal)}</span>
                                             </div>
                                             <div className="flex justify-between text-sm">
-                                                <span className="text-slate-500">Logistics Fee (once per booking)</span>
+                                                <span className="text-slate-500">Logistics and cleaning (once per booking)</span>
                                                 <span className="font-medium">{formatCurrency(selectedBooking.logisticsFee)}</span>
                                             </div>
                                             <div className="border-t border-slate-200 pt-2 flex justify-between items-center">

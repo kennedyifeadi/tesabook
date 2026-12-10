@@ -5,10 +5,11 @@
  * are rented once per booking, and the logistics fee is charged once per booking.
  */
 
-export const TENT_PRICE = 6500;
-export const CHAIR_PRICE_PER_DOZEN = 2500;
-export const TABLE_PRICE = 2000;
-export const LOGISTICS_FEE = 3000;
+export const TENT_PRICE = 8000;
+export const CHAIR_PRICE_PER_DOZEN = 3500;
+export const TABLE_PRICE = 3000;
+/** Logistics and cleaning, charged once per booking. */
+export const LOGISTICS_FEE = 5500;
 
 export interface BookingItems {
     /** Number of tents in the booking. */

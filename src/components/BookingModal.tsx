@@ -4,13 +4,13 @@ import { useState } from 'react';
 import { initiateBooking } from '@/actions/payment';
 import { toast } from 'sonner';
 import { IS_BOOKING_CLOSED } from '@/utils/constants';
+import { CHAIR_PRICE_PER_DOZEN, LOGISTICS_FEE, TABLE_PRICE, TENT_PRICE } from '@/utils/pricing';
 
 interface BookingModalProps {
     selectedStations: string[];
     onClose: () => void;
 }
 
-const STATION_PRICE = 6500;
 const MAX_EXTRAS = 20; // the server refuses more (src/lib/paymentLogic.ts)
 
 export default function BookingModal({ selectedStations, onClose }: BookingModalProps) {
@@ -18,9 +18,9 @@ export default function BookingModal({ selectedStations, onClose }: BookingModal
     const [chairCount, setChairCount] = useState(0);
     const [tableCount, setTableCount] = useState(0);
 
-    const seatTotal = selectedStations.length * STATION_PRICE;
-    const extrasTotal = (chairCount * 2500) + (tableCount * 2000);
-    const logisticsFee = 3000;
+    const seatTotal = selectedStations.length * TENT_PRICE;
+    const extrasTotal = (chairCount * CHAIR_PRICE_PER_DOZEN) + (tableCount * TABLE_PRICE);
+    const logisticsFee = LOGISTICS_FEE;
     const totalAmount = seatTotal + extrasTotal + logisticsFee;
 
     const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -72,7 +72,7 @@ export default function BookingModal({ selectedStations, onClose }: BookingModal
                         </div>
                     )}
                     <div className="flex justify-between text-sm text-indigo-700">
-                        <span>Logistics Fee:</span>
+                        <span>Logistics and cleaning:</span>
                         <span className="font-semibold">₦{logisticsFee.toLocaleString()}</span>
                     </div>
                     <div className="border-t border-indigo-200 my-2 pt-2 flex justify-between text-base font-bold text-indigo-900">
@@ -92,7 +92,7 @@ export default function BookingModal({ selectedStations, onClose }: BookingModal
                         <div className="flex justify-between items-center mb-3">
                             <div>
                                 <p className="text-sm font-medium text-slate-700">Chairs (Per Dozen)</p>
-                                <p className="text-xs text-slate-500">₦2,500 / dozen</p>
+                                <p className="text-xs text-slate-500">₦{CHAIR_PRICE_PER_DOZEN.toLocaleString()} / dozen</p>
                             </div>
                             <div className="flex items-center space-x-3">
                                 <button type="button" onClick={() => setChairCount(Math.max(0, chairCount - 1))} className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-600 hover:bg-slate-200 transition">-</button>
@@ -104,7 +104,7 @@ export default function BookingModal({ selectedStations, onClose }: BookingModal
                         <div className="flex justify-between items-center">
                             <div>
                                 <p className="text-sm font-medium text-slate-700">Tables (Per Unit)</p>
-                                <p className="text-xs text-slate-500">₦2,000 / unit</p>
+                                <p className="text-xs text-slate-500">₦{TABLE_PRICE.toLocaleString()} / unit</p>
                             </div>
                             <div className="flex items-center space-x-3">
                                 <button type="button" onClick={() => setTableCount(Math.max(0, tableCount - 1))} className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-600 hover:bg-slate-200 transition">-</button>

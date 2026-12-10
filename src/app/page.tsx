@@ -32,7 +32,7 @@ const prices = [
     { item: 'Tent', price: naira(TENT_PRICE), unit: 'each' },
     { item: 'Chairs', price: naira(CHAIR_PRICE_PER_DOZEN), unit: 'a dozen' },
     { item: 'Table', price: naira(TABLE_PRICE), unit: 'each' },
-    { item: 'Logistics', price: naira(LOGISTICS_FEE), unit: 'a booking' },
+    { item: 'Logistics and cleaning', price: naira(LOGISTICS_FEE), unit: 'a booking' },
 ];
 
 const primaryButton =
