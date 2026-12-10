@@ -3,7 +3,7 @@
 // browsers read `sections` and nothing else, and write nothing at all.
 // Server code must use the Admin SDK in src/lib/firebaseAdmin.ts instead.
 import { initializeApp, getApps, getApp } from "firebase/app";
-import { getFirestore } from "firebase/firestore";
+import { connectFirestoreEmulator, getFirestore } from "firebase/firestore";
 import { getAnalytics, isSupported, type Analytics } from "firebase/analytics";
 
 const firebaseConfig = {
@@ -18,6 +18,16 @@ const firebaseConfig = {
 
 const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
 const db = getFirestore(app);
+
+// Local testing only: NEXT_PUBLIC_FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 points the
+// browser at the Firestore emulator instead of the live database. Never set on Vercel.
+const emulatorHost = process.env.NEXT_PUBLIC_FIRESTORE_EMULATOR_HOST;
+const flag = globalThis as { __tesaEmulatorConnected?: boolean };
+if (emulatorHost && !flag.__tesaEmulatorConnected) {
+    const [host, port] = emulatorHost.split(":");
+    connectFirestoreEmulator(db, host, Number(port));
+    flag.__tesaEmulatorConnected = true;
+}
 
 let analytics: Analytics | null = null;
 if (typeof window !== "undefined") {
