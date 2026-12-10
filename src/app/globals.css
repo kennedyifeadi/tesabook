@@ -130,19 +130,22 @@
   will-change: transform;
 }
 
-/* Darkens the top of the photo so the white heading reads over a busy picture. */
+/* Darkens the middle of the photo so the white heading reads over a busy picture. */
 .hero-stage__shade {
   position: absolute;
   inset: 0;
   background:
-    linear-gradient(to bottom, rgb(8 12 36 / 0.78) 0%, rgb(8 12 36 / 0.5) 34%, rgb(8 12 36 / 0.08) 62%, rgb(8 12 36 / 0) 75%),
-    linear-gradient(to top, rgb(8 12 36 / 0.35) 0%, rgb(8 12 36 / 0) 22%);
+    radial-gradient(ellipse 70% 55% at 50% 52%, rgb(8 12 36 / 0.62) 0%, rgb(8 12 36 / 0.38) 55%, rgb(8 12 36 / 0.18) 100%),
+    linear-gradient(to bottom, rgb(8 12 36 / 0.25) 0%, rgb(8 12 36 / 0) 30%, rgb(8 12 36 / 0) 70%, rgb(8 12 36 / 0.3) 100%);
 }
 
+/* The heading sits in the middle of the panel as it first shows (below the top bar). */
 .hero-stage__copy {
   position: absolute;
-  inset-inline: 0;
-  top: calc(var(--top0) + clamp(2.5rem, 8svh, 5.5rem));
+  inset: var(--top0) 0 var(--bottom0) 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   padding-inline: 1.75rem;
   text-align: center;
   color: #fff;

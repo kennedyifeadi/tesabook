@@ -1,8 +1,10 @@
 'use client';
 
+import Image from 'next/image';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
+import tesaLogo from '../../public/images/tesa-logo.png';
 
 /** How far the page scrolls before the bar lifts off the top. */
 const DETACH_AT = 24;
@@ -51,12 +53,13 @@ export default function SiteNav() {
                         className="group flex min-h-11 items-center gap-2.5 rounded-full pl-2 pr-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
                         aria-label="TESA Induction, home"
                     >
-                        <span
-                            aria-hidden
-                            className="grid size-8 place-items-center rounded-full bg-brand text-[11px] font-bold tracking-wide text-white transition-transform duration-300 group-hover:-rotate-6"
-                        >
-                            FT
-                        </span>
+                        <Image
+                            src={tesaLogo}
+                            alt=""
+                            priority
+                            sizes="40px"
+                            className="size-10 shrink-0 transition-transform duration-500 group-hover:rotate-[30deg]"
+                        />
                         <span className="leading-tight">
                             <span className="block text-[15px] font-semibold tracking-tight text-slate-950">TESA Induction</span>
                             <span

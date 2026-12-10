@@ -73,10 +73,11 @@ export default function LandingPage() {
                         <time dateTime={ceremony.isoDate}>{ceremony.date}</time>
                     </p>
                     <h1
-                        className="enter mx-auto mt-3 max-w-[16ch] text-[clamp(2.4rem,5vw,4.25rem)] font-semibold leading-[1.04] tracking-[-0.035em] text-balance"
+                        className="enter mx-auto mt-3 text-[clamp(2.25rem,5vw,4.25rem)] font-semibold leading-[1.04] tracking-[-0.035em]"
                         style={{ ['--i' as string]: 1 }}
                     >
-                        Tent booking for the TESA Induction
+                        <span className="block">Tent booking for the</span>
+                        <span className="block">TESA Induction</span>
                     </h1>
                     <p
                         className="enter mx-auto mt-4 max-w-[38ch] text-[17px] leading-relaxed text-white/85 text-pretty sm:text-lg"
