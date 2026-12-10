@@ -55,6 +55,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 
     if (url === 'https://ercas.mock/payment/initiate') {
         const body = JSON.parse(String(init?.body));
+        if (body.customerName === 'Refuse Me') return json({ requestSuccessful: false, responseMessage: 'Merchant config error E-1042' }, 400);
         const transactionReference = `ERCS|20261209|${++txCounter}${String(body.paymentReference).replace(/\D/g, '').slice(-8)}`;
         ercasTx.set(transactionReference, { paymentReference: body.paymentReference, amount: body.amount });
         return json({ requestSuccessful: true, responseBody: { paymentReference: body.paymentReference, checkoutUrl: 'https://checkout.mock/pay', transactionReference } });
@@ -149,6 +150,14 @@ async function main() {
         const b = await bookingDoc(adaRef);
         assert.equal(b.amountExpected, 25000);
         assert.deepEqual(b.fees, { tents: 16000, chairs: 3500, tables: 0, logistics: 5500 });
+    });
+
+    await test('Ercas refusing the checkout: plain message for the student, tent freed at once', async () => {
+        const r = await initiateBooking(form({ ...BEN, name: 'Refuse Me', email: 'refuse@example.com', matricNumber: 'U2019/333333' }), ['hall-b::4']);
+        assert.equal(r.success, false);
+        assert.match(r.error ?? '', /nothing was charged and your tent is still free/);
+        assert.doesNotMatch(r.error ?? '', /E-1042/, 'Ercas wording stays in the log');
+        assert.equal((await section('hall-b'))[3].status, 'available');
     });
 
     await test('booking limit by email (query in the transaction) refuses a 4th tent', async () => {

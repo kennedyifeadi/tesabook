@@ -199,7 +199,8 @@ export async function initiateBooking(formData: FormData, requestedStations: str
 
     let checkoutUrl: string | null = null;
     let transactionRef: string | null = null;
-    let failure = "Payment initialization failed";
+    // What the student sees if no checkout could be made. Ercas's own wording goes to the log only.
+    const failure = "We couldn't reach the payment service, so nothing was charged and your tent is still free. Please try again in a minute.";
 
     try {
         const response = await fetch(`${ERCAS_BASE_URL}/payment/initiate`, {
@@ -239,7 +240,6 @@ export async function initiateBooking(formData: FormData, requestedStations: str
             }
         } else if (data) {
             console.error(`Ercas initiate refused ${paymentReference} (HTTP ${response.status}): ${data.responseMessage ?? ''}`);
-            if (data.responseMessage) failure = data.responseMessage;
         }
     } catch (e) {
         console.error(`Ercas initiate error for ${paymentReference}:`, e instanceof Error ? e.message : e);

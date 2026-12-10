@@ -42,7 +42,7 @@ export default function BookingModal({ selectedStations, onClose }: BookingModal
             toast.success("Redirecting to payment...");
             window.location.href = result.paymentUrl;
         } else {
-            toast.error(result.error || "Something went wrong");
+            toast.error(result.error || "Something went wrong. Please try again.", { duration: 8000 });
             setLoading(false);
         }
     };
