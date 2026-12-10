@@ -42,7 +42,7 @@ export default function SiteNav() {
                     aria-label="Main"
                     className={[
                         'flex items-center justify-between transition-[width,padding] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
-                        detached ? 'w-full px-2 sm:px-3' : 'site-wrap',
+                        detached ? 'w-full px-2 sm:px-3' : 'w-full px-(--gutter)',
                     ].join(' ')}
                 >
                     {/* Faculty logo: replace the wordmark with the logo file when it arrives. */}

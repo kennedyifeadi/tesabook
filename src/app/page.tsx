@@ -3,13 +3,13 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { ArrowRight, Download } from 'lucide-react';
 import SiteNav from '@/components/SiteNav';
-import HeroPicture from '@/components/landing/HeroPicture';
+import HeroStage from '@/components/landing/HeroStage';
 import { ceremony, formatPhone, phoneHref, programme, rsvp, type Person } from '@/data/induction';
 import { seedVenues } from '@/data/venues';
 import { MAX_TENTS_PER_PERSON } from '@/lib/bookingLimit';
 import { CHAIR_PRICE_PER_DOZEN, LOGISTICS_FEE, TABLE_PRICE, TENT_PRICE } from '@/utils/pricing';
-// Stand-in until the client's hero photograph arrives: swap this import for the new file.
-import heroPhoto from '../../public/images/venues/nlng-front.jpeg';
+// The hero photograph (1080x720). A larger original would look sharper at full screen.
+import heroPhoto from '../../public/images/hero-induction.jpg';
 import flyer from '../../public/images/induction-flyer.jpg';
 
 export const metadata: Metadata = {
@@ -67,43 +67,39 @@ export default function LandingPage() {
             <SiteNav />
 
             <main>
-                {/* Hero: alone on the first screen. */}
-                <section className="flex min-h-[100svh] flex-col pb-5 pt-[104px] sm:pb-8 sm:pt-[120px]">
-                    <div className="site-wrap flex flex-1 flex-col gap-8 sm:gap-10">
-                        <div className="grid gap-6 md:grid-cols-12 md:items-end md:gap-10">
-                            <div className="md:col-span-7">
-                                <p className="enter text-sm font-medium text-slate-600" style={{ ['--i' as string]: 0 }}>
-                                    <time dateTime={ceremony.isoDate}>{ceremony.date}, {ceremony.time}</time>
-                                </p>
-                                <h1
-                                    className="enter mt-4 text-[clamp(2.5rem,5.2vw,4.6rem)] font-semibold leading-[1.02] tracking-[-0.035em] text-balance"
-                                    style={{ ['--i' as string]: 1 }}
-                                >
-                                    Tent booking for the TESA Induction
-                                </h1>
-                            </div>
-                            <div className="md:col-span-5">
-                                <p className="enter text-[17px] leading-relaxed text-slate-600 text-pretty" style={{ ['--i' as string]: 2 }}>
-                                    Book a tent, chairs and tables for your family at the induction of the {ceremony.cohort} into the
-                                    Nigerian Society of Engineers, Faculty of Technology, University of Ibadan.
-                                </p>
-                                <div className="enter mt-6 flex flex-col gap-3 sm:flex-row" style={{ ['--i' as string]: 3 }}>
-                                    <Link href="/book" className={primaryButton}>
-                                        Book a tent
-                                        <ArrowRight aria-hidden className="size-4" />
-                                    </Link>
-                                    <a href="#ceremony" className={secondaryButton}>
-                                        See the programme
-                                    </a>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div className="flex min-h-[15rem] flex-1 flex-col sm:min-h-[20rem]">
-                            <HeroPicture src={heroPhoto} alt="A Faculty of Technology building beside the NLNG Front tent area, University of Ibadan" />
-                        </div>
+                {/* Hero: the photograph opens to full screen as the page scrolls. */}
+                <HeroStage src={heroPhoto} alt="Graduates in traditional dress celebrating at a Faculty of Technology induction">
+                    <p className="enter text-sm font-medium text-white/80" style={{ ['--i' as string]: 0 }}>
+                        <time dateTime={ceremony.isoDate}>{ceremony.date}</time>
+                    </p>
+                    <h1
+                        className="enter mx-auto mt-3 max-w-[16ch] text-[clamp(2.4rem,5vw,4.25rem)] font-semibold leading-[1.04] tracking-[-0.035em] text-balance"
+                        style={{ ['--i' as string]: 1 }}
+                    >
+                        Tent booking for the TESA Induction
+                    </h1>
+                    <p
+                        className="enter mx-auto mt-4 max-w-[38ch] text-[17px] leading-relaxed text-white/85 text-pretty sm:text-lg"
+                        style={{ ['--i' as string]: 2 }}
+                    >
+                        Tents, chairs and tables for graduates and their families.
+                    </p>
+                    <div className="enter mt-7 flex flex-col items-center justify-center gap-3 sm:flex-row" style={{ ['--i' as string]: 3 }}>
+                        <Link
+                            href="/book"
+                            className="btn-step inline-flex min-h-12 w-full max-w-xs items-center justify-center gap-2 rounded-full bg-white px-6 text-[15px] font-semibold text-slate-950 shadow-sm hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white sm:w-auto"
+                        >
+                            Book a tent
+                            <ArrowRight aria-hidden className="size-4" />
+                        </Link>
+                        <a
+                            href="#ceremony"
+                            className="btn-step inline-flex min-h-12 w-full max-w-xs items-center justify-center rounded-full border border-white/40 bg-white/10 px-6 text-[15px] font-semibold text-white backdrop-blur-md hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white sm:w-auto"
+                        >
+                            See the programme
+                        </a>
                     </div>
-                </section>
+                </HeroStage>
 
                 {/* The ceremony: every detail from the flyer. */}
                 <section id="ceremony" className="scroll-mt-20 py-24 sm:py-32">
