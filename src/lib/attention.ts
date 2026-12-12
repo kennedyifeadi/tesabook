@@ -13,6 +13,10 @@ export type AttentionReason = 'stations_taken' | 'amount_mismatch' | 'unknown';
 
 export interface AttentionItem {
     paymentReference: string;
+    /** 'extras' for a chairs-and-tables order (no tent). */
+    kind: 'tents' | 'extras';
+    /** Chairs-and-tables order: the tents it goes to, as "Venue name, Tent 4". */
+    linkedTents: string[];
     ercasTransactionRef: string | null;
     reason: AttentionReason;
     name: string;
@@ -55,6 +59,8 @@ export function toAttentionItem(booking: BookingRecord, venueNames: Record<strin
             : 'unknown';
     return {
         paymentReference: booking.paymentReference,
+        kind: booking.kind === 'extras' ? 'extras' : 'tents',
+        linkedTents: labels(booking.linkedStations, venueNames),
         ercasTransactionRef: booking.ercasTransactionRef ?? null,
         reason,
         name: booking.name ?? '',
@@ -91,6 +97,11 @@ export function attentionAction(item: AttentionItem): string {
             return `Paid in full, but ${n === 1 ? '1 tent was' : `${n} tents were`} taken by someone else. Assign ${n === 1 ? 'a replacement tent' : 'replacement tents'}, or refund.`;
         }
         case 'amount_mismatch':
+            if (item.kind === 'extras') {
+                return item.currencyPaid && item.currencyPaid !== 'NGN'
+                    ? `Paid in ${item.currencyPaid} instead of NGN. The chairs and tables order was not placed: refund, or confirm the payment and place it by hand.`
+                    : 'Paid less than the chairs and tables order cost. It was not placed: refund, or collect the balance and place it by hand.';
+            }
             return item.currencyPaid && item.currencyPaid !== 'NGN'
                 ? `Paid in ${item.currencyPaid} instead of NGN. No tent was booked: refund, or confirm the payment and book manually.`
                 : 'Paid less than the booking cost. No tent was booked: refund, or collect the balance and book manually.';

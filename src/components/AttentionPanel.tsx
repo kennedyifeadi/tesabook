@@ -78,7 +78,12 @@ export default function AttentionPanel({ items }: { items: AttentionItem[] | nul
                                     <span className="text-slate-500"> of </span>
                                     <span className="tabular-nums text-slate-900">{naira(item.amountExpected)}</span>
                                 </p>
-                                {item.chairs > 0 || item.tables > 0 ? (
+                                {item.kind === 'extras' ? (
+                                    <p className="text-sm text-slate-600">
+                                        Chairs and tables order: {item.chairs} dozen chairs, {item.tables} tables
+                                        {item.linkedTents.length ? ` for ${item.linkedTents.join(' · ')}` : ''}
+                                    </p>
+                                ) : item.chairs > 0 || item.tables > 0 ? (
                                     <p className="text-sm text-slate-600">
                                         Extras: {item.chairs} dozen chairs, {item.tables} tables
                                     </p>

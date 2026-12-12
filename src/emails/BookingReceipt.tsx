@@ -24,7 +24,13 @@ interface BookingReceiptProps {
     /** Accepted for compatibility but not shown: older records saved it as 0. */
     baseFee?: number;
     logisticsFee?: number;
+    /** 0 on bookings made before cleaning was charged on its own. */
+    cleaningFee?: number;
     tentName?: string;
+    /** A chairs-and-tables order (no tent) or a tent booking. */
+    kind?: 'tents' | 'extras';
+    /** Chairs-and-tables order: the tents it goes to. */
+    linkedTents?: string[];
 }
 
 // Defaults are neutral: the real email always passes every value from src/lib/email.tsx.
@@ -38,12 +44,18 @@ export const BookingReceipt = ({
     chairs = 0,
     tables = 0,
     logisticsFee = 0,
-    tentName = ""
+    cleaningFee = 0,
+    tentName = "",
+    kind = 'tents',
+    linkedTents = [],
 }: BookingReceiptProps) => {
+    const isExtras = kind === 'extras';
+    // Older bookings charged logistics and cleaning as one fee; chairs-and-tables orders pay neither.
+    const logisticsLabel = cleaningFee > 0 ? 'Logistics and placement' : 'Logistics and cleaning';
     return (
         <Html>
             <Head />
-            <Preview>Your booking for the TESA Induction is confirmed.</Preview>
+            <Preview>{isExtras ? 'Your chairs and tables order for the TESA Induction is confirmed.' : 'Your booking for the TESA Induction is confirmed.'}</Preview>
             <Tailwind
                 config={{
                     theme: {
@@ -66,14 +78,16 @@ export const BookingReceipt = ({
                         </Section>
 
                         <Heading className="text-black text-[20px] font-normal text-center p-0 my-[30px] mx-0">
-                            Tent Reservation Confirmed
+                            {isExtras ? 'Chairs and Tables Order Confirmed' : 'Tent Reservation Confirmed'}
                         </Heading>
 
                         <Text className="text-black text-[14px] leading-[24px]">
                             Hello {customerName},
                         </Text>
                         <Text className="text-black text-[14px] leading-[24px]">
-                            Thank you for booking your tent(s) for the TESA Induction. Your payment has been processed successfully.
+                            {isExtras
+                                ? 'Thank you for ordering more chairs and tables for the TESA Induction. Your payment has been processed successfully.'
+                                : 'Thank you for booking your tent(s) for the TESA Induction. Your payment has been processed successfully.'}
                         </Text>
 
                         <Section className="mt-[32px] mb-[32px] p-[20px] bg-gray-50 rounded">
@@ -96,19 +110,32 @@ export const BookingReceipt = ({
                             )}
 
                             <Text className="m-0 text-[12px] text-gray-500 uppercase tracking-widest">
-                                Preferred Tent Name
+                                {isExtras ? 'For the Tent Named' : 'Preferred Tent Name'}
                             </Text>
                             <Text className="m-0 text-[18px] font-bold text-brand mb-[20px]">
                                 {tentName || "N/A"}
                             </Text>
 
+                            {isExtras && linkedTents.length > 0 && (
+                                <>
+                                    <Text className="m-0 text-[12px] text-gray-500 uppercase tracking-widest">
+                                        {linkedTents.length === 1 ? 'Your Tent' : 'Your Tents'}
+                                    </Text>
+                                    <Text className="m-0 text-[14px] font-medium text-black mb-[20px]">
+                                        {linkedTents.join(' · ')}
+                                    </Text>
+                                </>
+                            )}
+
                             <Text className="m-0 text-[12px] text-gray-500 uppercase tracking-widest">
-                                Reservation Details
+                                {isExtras ? 'Order Details' : 'Reservation Details'}
                             </Text>
                             <ul className="pl-5 m-0 mb-[20px]">
-                                <li className="text-[14px] font-medium text-black mb-1">
-                                    Tents Booked: {bookingDetails.length}
-                                </li>
+                                {!isExtras && (
+                                    <li className="text-[14px] font-medium text-black mb-1">
+                                        Tents Booked: {bookingDetails.length}
+                                    </li>
+                                )}
                                 {chairs > 0 && (
                                     <li className="text-[14px] font-medium text-black mb-1">
                                         Chairs: {chairs} Dozen
@@ -121,21 +148,30 @@ export const BookingReceipt = ({
                                 )}
                                 {logisticsFee > 0 && (
                                     <li className="text-[14px] font-medium text-black mb-1">
-                                        Logistics and cleaning: ₦{logisticsFee.toLocaleString()}
+                                        {logisticsLabel}: ₦{logisticsFee.toLocaleString()}
+                                    </li>
+                                )}
+                                {cleaningFee > 0 && (
+                                    <li className="text-[14px] font-medium text-black mb-1">
+                                        Cleaning: ₦{cleaningFee.toLocaleString()}
                                     </li>
                                 )}
                             </ul>
 
-                            <Text className="m-0 text-[12px] text-gray-500 uppercase tracking-widest mt-4">
-                                Assigned Tents
-                            </Text>
-                            <ul className="pl-5 m-0 mb-[20px]">
-                                {bookingDetails.map((detail, index) => (
-                                    <li key={index} className="text-[14px] text-gray-600 mb-1">
-                                        {detail}
-                                    </li>
-                                ))}
-                            </ul>
+                            {bookingDetails.length > 0 && (
+                                <>
+                                    <Text className="m-0 text-[12px] text-gray-500 uppercase tracking-widest mt-4">
+                                        Assigned Tents
+                                    </Text>
+                                    <ul className="pl-5 m-0 mb-[20px]">
+                                        {bookingDetails.map((detail, index) => (
+                                            <li key={index} className="text-[14px] text-gray-600 mb-1">
+                                                {detail}
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </>
+                            )}
 
                             <Hr className="border border-solid border-[#eaeaea] my-[26px] mx-0 w-full" />
 
@@ -171,14 +207,15 @@ export const BookingReceipt = ({
 
 BookingReceipt.PreviewProps = {
     customerName: "Ada Obi",
-    bookingDetails: ["Sample Venue - Seat 5", "Sample Venue - Seat 6"],
+    bookingDetails: ["Sample Venue, Tent 5"],
     transactionRef: "TESA-PREVIEW-0001",
-    amount: 28000,
+    amount: 21000,
     date: "December 9, 2026",
     chairs: 1,
     tables: 1,
-    baseFee: 16000,
-    logisticsFee: 5500,
+    baseFee: 8000,
+    logisticsFee: 5000,
+    cleaningFee: 1500,
     tentName: "Team Preview",
 } satisfies BookingReceiptProps;
 

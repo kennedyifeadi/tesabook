@@ -19,6 +19,8 @@ import {
     type VerifyOutcome,
 } from '../src/lib/paymentLogic';
 import { LOCK_TIMEOUT_MS } from '../src/utils/constants';
+import { CLEANING_FEE, LOGISTICS_FEE, TENT_FEES, bookingTotal, extrasOrderTotal } from '../src/utils/pricing';
+import { groupBookings, summarizeBookings } from '../src/utils/bookingSummary';
 
 const NOW = 1_800_000_000_000;
 const REF = 'TESA-1800000000000-42';
@@ -193,7 +195,8 @@ test('paid: locked stations become booked with no personal data on them, receipt
 test('admin dashboard details are built from the booking record', () => {
     assert.deepEqual(bookedByFromBooking(makeBooking()), {
         email: 'ada@example.com', name: 'Ada', phone: '08012345678', matricNumber: 'U2019/123456', tentName: 'Ada Family',
-        department: 'Civil', rentals: { chairs: 1, tables: 1 }, fees: { base: 6500, logistics: 3000, rentalTotal: 4500 },
+        department: 'Civil', rentals: { chairs: 1, tables: 1 },
+        fees: { base: 6500, logistics: 3000, cleaning: 0, rentalTotal: 4500, total: 20500 },
     });
 });
 
@@ -358,6 +361,90 @@ test('webhook signature: HMAC-SHA512 of the raw body (hex or base64) is accepted
     assert.ok(!isValidWebhookSignature(body, mac.toString('hex'), 'other'));
     assert.ok(!isValidWebhookSignature(body, null, 'secret'));
     assert.ok(!isValidWebhookSignature(body, mac.toString('hex'), ''));
+});
+
+// --- chairs-and-tables orders and the per-tent fees ----------------------------
+
+console.log('Chairs-and-tables orders');
+
+const EXTRAS = makeBooking({
+    kind: 'extras',
+    stations: [],
+    linkedBookings: ['TESA-1700000000000-1'],
+    linkedStations: ['hall-a::4'],
+    chairs: 2,
+    tables: 1,
+    fees: { tents: 0, chairs: 7000, tables: 3000, logistics: 0, cleaning: 0 },
+    amountExpected: 10000,
+});
+const EXTRAS_PAID: VerifyOutcome = { ...PAID, amount: 10000 };
+
+test('each tent pays logistics and placement (5,000) and cleaning (1,500); more chairs and tables later pay neither', () => {
+    assert.equal(LOGISTICS_FEE, 5000);
+    assert.equal(CLEANING_FEE, 1500);
+    assert.equal(TENT_FEES, 6500);
+    assert.equal(bookingTotal({ tents: 1, chairs: 1 }), 8000 + 6500 + 3500);
+    assert.equal(bookingTotal({ tents: 2 }), 2 * (8000 + 6500), 'fees are per tent');
+    assert.equal(extrasOrderTotal({ chairs: 2, tables: 1 }), 7000 + 3000);
+    assert.equal(extrasOrderTotal({ chairs: 0, tables: 0 }), 0, 'nothing to buy, nothing to pay');
+});
+
+test('a paid order is confirmed with a receipt and touches no tent', () => {
+    const venues = venuesWith([lockedBy('someone-else', '1'), { id: '2', status: 'available' }]);
+    const plan = planOutcome(EXTRAS, venues, EXTRAS_PAID, NOW, 'callback');
+    assert.equal(plan.email, 'receipt');
+    assert.deepEqual(plan.venueUpdates, {});
+    const s = apply(EXTRAS, venues, plan);
+    assert.equal(s.booking.status, 'paid');
+    assert.deepEqual(s.booking.bookedStations, []);
+    assert.equal(s.booking.needsAttentionReason, null);
+});
+
+test('a short payment for an order is flagged for an admin, with no email', () => {
+    const o = interpretVerifyResponse(ercas(verifyBody({ amount: 3500 })), EXTRAS, ERCS);
+    const plan = planOutcome(EXTRAS, venuesWith([]), o, NOW, 'callback');
+    assert.equal(plan.email, null);
+    assert.equal(plan.bookingUpdate?.status, 'needs_attention');
+    assert.equal(plan.bookingUpdate?.needsAttentionReason, 'amount_mismatch');
+});
+
+test('a failed or expired order releases nothing', () => {
+    const failed = planOutcome(EXTRAS, venuesWith([]), { kind: 'failed', status: 'FAILED' } as VerifyOutcome, NOW, 'callback');
+    assert.equal(failed.bookingUpdate?.status, 'failed');
+    assert.deepEqual(failed.venueUpdates, {});
+    const expired = planExpire({ ...EXTRAS, createdAt: NOW - LOCK_TIMEOUT_MS - 1 }, venuesWith([]), NOW);
+    assert.equal(expired.bookingUpdate?.status, 'expired');
+    assert.deepEqual(expired.venueUpdates, {});
+});
+
+test('admin totals use the fees each booking was charged, and count orders', () => {
+    const booked = makeBooking({ fees: { tents: 16000, chairs: 3500, tables: 0, logistics: 10000, cleaning: 3000 }, chairs: 1, tables: 0, amountExpected: 32500 });
+    const bookedBy = bookedByFromBooking(booked);
+    const venues = [{ name: 'Hall A', id: 'hall-a', capacity: 5, stations: [
+        { id: '1', status: 'booked' as const, paymentReference: REF, bookedBy },
+        { id: '2', status: 'booked' as const, paymentReference: REF, bookedBy },
+    ] }];
+    const [b] = groupBookings(venues);
+    assert.equal(b.total, 32500);
+    assert.equal(b.tentTotal, 16000);
+    assert.equal(b.logisticsFee, 10000);
+    assert.equal(b.cleaningFee, 3000);
+
+    // An older booking, charged one 5,500 fee for logistics and cleaning, keeps its own total.
+    const old = bookedByFromBooking(makeBooking({ fees: { tents: 16000, chairs: 0, tables: 0, logistics: 5500 }, chairs: 0, tables: 0, amountExpected: 21500 }));
+    const [o] = groupBookings([{ name: 'Hall A', id: 'hall-a', capacity: 5, stations: [
+        { id: '1', status: 'booked' as const, paymentReference: 'OLD', bookedBy: old },
+        { id: '2', status: 'booked' as const, paymentReference: 'OLD', bookedBy: old },
+    ] }]);
+    assert.equal(o.total, 21500);
+    assert.equal(o.cleaningFee, 0);
+    assert.equal(o.tentTotal, 16000);
+
+    const totals = summarizeBookings([b], [{
+        paymentReference: 'X', name: 'Ada', email: 'a@example.com', phone: '08012345678', matricNumber: 'U1', department: 'Civil',
+        tentName: 'Ada Family', linkedTents: ['Hall A, Tent 1'], chairs: 2, tables: 1, rentalTotal: 10000, logisticsFee: 0, cleaningFee: 0, total: 10000,
+    }]);
+    assert.deepEqual(totals, { bookings: 1, extrasOrders: 1, tents: 2, chairs: 3, tables: 1, revenue: 42500 });
 });
 
 console.log(`\nAll ${passed} tests passed.`);

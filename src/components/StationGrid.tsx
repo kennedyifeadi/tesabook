@@ -19,12 +19,7 @@ export default function StationGrid({ venue, selectedStations, onToggleSelect, o
         }
         if (station.status !== 'available') return;
 
-        // Check limit if selecting a new station
-        if (!selectedStations.includes(station.id) && selectedStations.length >= 3) {
-            toast.error("Maximum 3 stations allowed!");
-            return;
-        }
-
+        // One tent per booking: the booking page swaps the pick (src/app/book/page.tsx).
         onToggleSelect(station.id);
     };
 
@@ -34,7 +29,7 @@ export default function StationGrid({ venue, selectedStations, onToggleSelect, o
                 <div className="p-6 border-b border-slate-100 flex justify-between items-center">
                     <div>
                         <h2 className="text-xl font-bold text-slate-900">{venue.name}</h2>
-                        <p className="text-sm text-slate-500">Select up to 3 tents</p>
+                        <p className="text-sm text-slate-500">Pick one tent per booking (up to 3 in all)</p>
                     </div>
                     <button
                         onClick={onClose}

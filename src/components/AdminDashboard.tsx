@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Venue } from '@/types/venue';
+import { ExtrasOrder, Venue } from '@/types/venue';
 import {
     Tent,
     Armchair,
@@ -16,9 +16,10 @@ import {
     Calendar,
     X,
     Download,
-    Wallet
+    Wallet,
+    MapPin
 } from 'lucide-react';
-import { CHAIR_PRICE_PER_DOZEN, TABLE_PRICE, TENT_PRICE } from '@/utils/pricing';
+import { CHAIR_PRICE_PER_DOZEN, TABLE_PRICE } from '@/utils/pricing';
 import {
     Booking,
     buildBookingsCsv,
@@ -38,15 +39,17 @@ interface AdminDashboardProps {
     /** Kept for compatibility with the admin page; totals are computed from `venues` instead. */
     stats?: Stats;
     venues: Venue[];
+    /** Paid chairs-and-tables orders (no tent). */
+    extrasOrders?: ExtrasOrder[];
 }
 
-export default function AdminDashboard({ venues }: AdminDashboardProps) {
+export default function AdminDashboard({ venues, extrasOrders = [] }: AdminDashboardProps) {
     const [expandedVenueId, setExpandedVenueId] = useState<string | null>(null);
     const [selected, setSelected] = useState<{ booking: Booking; tentKey: string } | null>(null);
 
     // Group booked stations by payment reference so rentals and logistics count once per booking.
     const bookings = useMemo(() => groupBookings(venues), [venues]);
-    const totals = useMemo(() => summarizeBookings(bookings), [bookings]);
+    const totals = useMemo(() => summarizeBookings(bookings, extrasOrders), [bookings, extrasOrders]);
     const bookingByTent = useMemo(() => {
         const map = new Map<string, Booking>();
         for (const booking of bookings) {
@@ -75,7 +78,7 @@ export default function AdminDashboard({ venues }: AdminDashboardProps) {
     };
 
     const handleExportCSV = () => {
-        const csvContent = buildBookingsCsv(bookings, ts => (ts ? new Date(ts).toLocaleString('en-NG') : 'N/A'));
+        const csvContent = buildBookingsCsv(bookings, ts => (ts ? new Date(ts).toLocaleString('en-NG') : 'N/A'), extrasOrders);
         const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
@@ -90,9 +93,16 @@ export default function AdminDashboard({ venues }: AdminDashboardProps) {
 
     const statCards = [
         { label: 'Total Tents Booked', value: totals.tents.toLocaleString(), note: `${totals.bookings} booking${totals.bookings === 1 ? '' : 's'}`, Icon: Tent },
-        { label: 'Extra Chairs', value: totals.chairs.toLocaleString(), note: 'dozens', Icon: Armchair },
-        { label: 'Extra Tables', value: totals.tables.toLocaleString(), note: 'units', Icon: LayoutGrid },
-        { label: 'Total Revenue', value: formatCurrency(totals.revenue), note: 'tents + rentals + logistics', Icon: Wallet },
+        { label: 'Extra Chairs', value: totals.chairs.toLocaleString(), note: 'dozens, all orders', Icon: Armchair },
+        { label: 'Extra Tables', value: totals.tables.toLocaleString(), note: 'units, all orders', Icon: LayoutGrid },
+        {
+            label: 'Total Revenue',
+            value: formatCurrency(totals.revenue),
+            note: totals.extrasOrders > 0
+                ? `incl. ${totals.extrasOrders} chairs and tables order${totals.extrasOrders === 1 ? '' : 's'}`
+                : 'tents + rentals + fees',
+            Icon: Wallet
+        },
     ];
 
     const selectedBooking = selected?.booking;
@@ -186,6 +196,60 @@ export default function AdminDashboard({ venues }: AdminDashboardProps) {
                         </div>
                     );
                 })}
+            </div>
+
+            {/* Chairs-and-tables orders: no tent, so not in any venue list above */}
+            <div className="space-y-4">
+                <div className="flex items-baseline justify-between gap-4">
+                    <h2 className="text-xl font-bold text-slate-900">Chairs and Tables Orders</h2>
+                    <span className="text-sm text-slate-500 tabular-nums">
+                        {extrasOrders.length} paid order{extrasOrders.length === 1 ? '' : 's'}
+                    </span>
+                </div>
+                {extrasOrders.length === 0 ? (
+                    <div className="bg-white rounded-xl border border-slate-100 p-6 text-center text-slate-400">
+                        No chairs and tables orders yet.
+                    </div>
+                ) : (
+                    <ul className="bg-white rounded-xl shadow-sm border border-slate-100 divide-y divide-slate-100 overflow-hidden">
+                        {extrasOrders.map(order => (
+                            <li key={order.paymentReference} className="px-6 py-4 grid gap-3 md:grid-cols-[1.2fr_1fr_auto] md:items-start">
+                                <div className="min-w-0 space-y-1">
+                                    <p className="font-semibold text-slate-900">
+                                        {order.name}
+                                        <span className="font-normal text-slate-500"> · {order.tentName}</span>
+                                    </p>
+                                    <p className="flex items-center gap-1.5 text-sm text-slate-600">
+                                        <MapPin className="w-4 h-4 text-slate-400 shrink-0" aria-hidden />
+                                        {order.linkedTents.join(' · ') || 'No tent found'}
+                                    </p>
+                                    <p className="text-sm text-slate-700">
+                                        {order.chairs} dozen chairs · {order.tables} table{order.tables === 1 ? '' : 's'}
+                                    </p>
+                                </div>
+                                <div className="min-w-0 space-y-1 text-sm">
+                                    <a href={`tel:${order.phone}`} className="flex items-center gap-2 text-indigo-700 hover:underline">
+                                        <Phone className="w-4 h-4 shrink-0 text-slate-400" aria-hidden />
+                                        {order.phone}
+                                    </a>
+                                    <a href={`mailto:${order.email}`} className="flex items-center gap-2 text-indigo-700 hover:underline break-all">
+                                        <Mail className="w-4 h-4 shrink-0 text-slate-400" aria-hidden />
+                                        {order.email}
+                                    </a>
+                                    <p className="flex items-center gap-2 text-slate-700">
+                                        <Hash className="w-4 h-4 shrink-0 text-slate-400" aria-hidden />
+                                        {order.matricNumber}{order.department ? ` · ${order.department}` : ''}
+                                    </p>
+                                </div>
+                                <div className="md:text-right space-y-1">
+                                    <p className="font-bold text-green-600 tabular-nums">{formatCurrency(order.total)}</p>
+                                    <p className="text-xs text-slate-400">{formatDate(order.paidAt)}</p>
+                                    <p className="text-xs text-slate-400 font-mono break-all">{order.paymentReference}</p>
+                                </div>
+                            </li>
+                        ))}
+                    </ul>
+                )}
             </div>
 
             {/* Bottom Section: Booking Details Modal */}
@@ -298,7 +362,7 @@ export default function AdminDashboard({ venues }: AdminDashboardProps) {
                                         <div className="space-y-3">
                                             <div className="flex justify-between text-sm">
                                                 <span className="text-slate-500">
-                                                    Tents ({selectedBooking.tents.length} × {formatCurrency(TENT_PRICE)})
+                                                    Tents ({selectedBooking.tents.length})
                                                 </span>
                                                 <span className="font-medium">{formatCurrency(selectedBooking.tentTotal)}</span>
                                             </div>
@@ -309,9 +373,17 @@ export default function AdminDashboard({ venues }: AdminDashboardProps) {
                                                 <span className="font-medium">{formatCurrency(selectedBooking.rentalTotal)}</span>
                                             </div>
                                             <div className="flex justify-between text-sm">
-                                                <span className="text-slate-500">Logistics and cleaning (once per booking)</span>
+                                                <span className="text-slate-500">
+                                                    {selectedBooking.cleaningFee > 0 ? 'Logistics and placement' : 'Logistics and cleaning'} ({selectedBooking.cleaningFee > 0 ? 'per tent' : 'once per booking'})
+                                                </span>
                                                 <span className="font-medium">{formatCurrency(selectedBooking.logisticsFee)}</span>
                                             </div>
+                                            {selectedBooking.cleaningFee > 0 && (
+                                                <div className="flex justify-between text-sm">
+                                                    <span className="text-slate-500">Cleaning (per tent)</span>
+                                                    <span className="font-medium">{formatCurrency(selectedBooking.cleaningFee)}</span>
+                                                </div>
+                                            )}
                                             <div className="border-t border-slate-200 pt-2 flex justify-between items-center">
                                                 <span className="font-bold text-slate-900">Booking Total</span>
                                                 <span className="font-bold text-xl text-green-600">

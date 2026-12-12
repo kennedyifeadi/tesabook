@@ -8,7 +8,7 @@ import TentCounter from '@/components/landing/TentCounter';
 import { ceremony, formatPhone, phoneHref, programme, rsvp, type Person } from '@/data/induction';
 import { seedVenues } from '@/data/venues';
 import { MAX_TENTS_PER_PERSON } from '@/lib/bookingLimit';
-import { CHAIR_PRICE_PER_DOZEN, LOGISTICS_FEE, TABLE_PRICE, TENT_PRICE } from '@/utils/pricing';
+import { CHAIR_PRICE_PER_DOZEN, CLEANING_FEE, LOGISTICS_FEE, TABLE_PRICE, TENT_PRICE } from '@/utils/pricing';
 // The hero photograph (1080x720). A larger original would look sharper at full screen.
 import heroPhoto from '../../public/images/hero-induction.jpg';
 import flyer from '../../public/images/induction-flyer.jpg';
@@ -33,7 +33,8 @@ const prices = [
     { item: 'Tent', price: naira(TENT_PRICE), unit: 'each' },
     { item: 'Chairs', price: naira(CHAIR_PRICE_PER_DOZEN), unit: 'a dozen' },
     { item: 'Table', price: naira(TABLE_PRICE), unit: 'each' },
-    { item: 'Logistics and cleaning', price: naira(LOGISTICS_FEE), unit: 'a booking' },
+    { item: 'Logistics and placement', price: naira(LOGISTICS_FEE), unit: 'a tent' },
+    { item: 'Cleaning', price: naira(CLEANING_FEE), unit: 'a tent' },
 ];
 
 const primaryButton =
@@ -168,7 +169,9 @@ export default function LandingPage() {
                                 ))}
                             </dl>
                             <p className="mt-4 text-[15px] text-slate-600">
-                                Up to {MAX_TENTS_PER_PERSON} tents for each email address and matric number.
+                                One tent per booking, up to {MAX_TENTS_PER_PERSON} for each email address and matric number. Need
+                                more chairs or tables later? Order them with the matric number you booked with and pay only for
+                                the chairs and tables.
                             </p>
 
                             <Link href="/book" className={`${primaryButton} mt-8 w-full sm:w-auto`}>

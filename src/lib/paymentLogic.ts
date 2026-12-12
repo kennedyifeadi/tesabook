@@ -183,7 +183,9 @@ export function bookedByFromBooking(booking: BookingRecord): BookedBy {
         fees: {
             base: perTent,
             logistics: booking.fees.logistics,
+            cleaning: booking.fees.cleaning ?? 0,
             rentalTotal: booking.fees.chairs + booking.fees.tables,
+            total: booking.amountExpected,
         },
     };
 }

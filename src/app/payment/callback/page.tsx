@@ -93,7 +93,7 @@ function CallbackContent() {
                     <h2 className="text-2xl font-bold text-slate-800 mb-2">Still confirming</h2>
                     <p className="text-slate-600 mb-2">{message}</p>
                     <p className="text-slate-500 text-sm mb-6">
-                        Don&apos;t pay again. If your payment went through, your tent stays reserved and you&apos;ll get an email receipt.
+                        Don&apos;t pay again. If your payment went through, {result?.kind === 'extras' ? 'your order stands' : 'your tent stays reserved'} and you&apos;ll get an email receipt.
                     </p>
                     {reference && <p className="text-xs text-slate-400 mb-4">Ref: {reference}</p>}
                     <button
@@ -136,7 +136,9 @@ function CallbackContent() {
                 <div className={`${card} shadow-lg border-t-4 border-amber-500`}>
                     <h2 className="text-2xl font-bold text-slate-800 mb-2">Payment Received</h2>
                     <p className="text-slate-600 mb-4">
-                        Thank you, we have your payment. {result?.unassignedStations?.length
+                        Thank you, we have your payment. {result?.kind === 'extras'
+                            ? 'An admin needs to review this chairs and tables order and will contact you.'
+                            : result?.unassignedStations?.length
                             ? 'Some of the tents you picked were taken while your payment was being confirmed, so an admin will assign you a tent and contact you.'
                             : 'An admin needs to review this booking and will contact you.'}{' '}
                         You don&apos;t need to pay again. We&apos;ve sent you an email.
@@ -169,9 +171,13 @@ function CallbackContent() {
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                     </svg>
                 </div>
-                <h2 className="text-2xl font-bold text-slate-800 mb-2">Booking Confirmed!</h2>
+                <h2 className="text-2xl font-bold text-slate-800 mb-2">
+                    {result?.kind === 'extras' ? 'Order Confirmed!' : 'Booking Confirmed!'}
+                </h2>
                 <p className="text-slate-600 mb-6">
-                    Thank you! Your tent has been reserved. A receipt has been sent to your email.
+                    {result?.kind === 'extras'
+                        ? 'Thank you! Your chairs and tables are ordered and we will bring them to your tent. A receipt has been sent to your email.'
+                        : 'Thank you! Your tent has been reserved. A receipt has been sent to your email.'}
                 </p>
                 <div className="bg-slate-50 rounded-lg p-4 mb-6 text-left text-sm text-slate-600 space-y-1">
                     {typeof result?.amountPaid === 'number' && (
@@ -179,6 +185,12 @@ function CallbackContent() {
                     )}
                     {!!result?.stations?.length && (
                         <p><span className="font-semibold">Tents:</span> {result.stations.join(', ')}</p>
+                    )}
+                    {result?.kind === 'extras' && (
+                        <p>
+                            <span className="font-semibold">Ordered:</span> {result.chairs ?? 0} dozen chairs, {result.tables ?? 0} tables
+                            {result.linkedTents?.length ? ` for ${result.linkedTents.join(', ')}` : ''}
+                        </p>
                     )}
                     <p><span className="font-semibold">Ref:</span> {result?.paymentReference}</p>
                 </div>

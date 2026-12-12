@@ -104,4 +104,15 @@ test('list keeps only needs_attention, oldest first', () => {
     assert.deepEqual(list.map(i => i.paymentReference), ['A', 'B']);
 });
 
+test('a short payment for a chairs-and-tables order says the order was not placed', () => {
+    const item = toAttentionItem(booking({
+        kind: 'extras', stations: [], linkedStations: ['cbt::7'], status: 'needs_attention', needsAttentionReason: 'amount_mismatch',
+        amountPaid: 3500, currencyPaid: 'NGN',
+    }), NAMES);
+    assert.equal(item.kind, 'extras');
+    assert.deepEqual(item.linkedTents, ['CBT, Tent 7']);
+    assert.deepEqual(item.requestedTents, []);
+    assert.equal(attentionAction(item), 'Paid less than the chairs and tables order cost. It was not placed: refund, or collect the balance and place it by hand.');
+});
+
 console.log(`\n${passed} passed`);

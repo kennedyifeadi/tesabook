@@ -40,6 +40,12 @@ export interface PaymentStatusView {
     unassignedStations: string[];
     /** Why nothing was decided yet, when status is pending. */
     pendingReason?: string;
+    /** 'extras' for a chairs-and-tables order; tents otherwise. */
+    kind?: 'tents' | 'extras';
+    /** Chairs-and-tables order: what was ordered, and the tents it goes to. */
+    chairs?: number;
+    tables?: number;
+    linkedTents?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -76,7 +82,9 @@ export async function ercasVerify(transactionRef: string): Promise<VerifyCall> {
 // ---------------------------------------------------------------------------
 
 function slugsOf(booking: BookingRecord): string[] {
-    return Array.from(new Set(booking.stations.map(k => splitStationKey(k).slug)));
+    // A chairs-and-tables order holds no tents; its linked tents' venues are read only for their names.
+    const keys = [...booking.stations, ...(booking.linkedStations ?? [])];
+    return Array.from(new Set(keys.map(k => splitStationKey(k).slug)));
 }
 
 type Planner = (booking: BookingRecord, venues: Record<string, VenueState | undefined>, now: number) => Plan;
@@ -130,6 +138,14 @@ function toView(booking: BookingRecord, venueNames: Record<string, string>, pend
         stations: bookedKeys.map(k => stationLabel(k, venueNames)),
         unassignedStations: (booking.unassignedStations || []).map(k => stationLabel(k, venueNames)),
         ...(pendingReason ? { pendingReason } : {}),
+        ...(booking.kind === 'extras'
+            ? {
+                kind: 'extras' as const,
+                chairs: booking.chairs,
+                tables: booking.tables,
+                linkedTents: (booking.linkedStations ?? []).map(k => stationLabel(k, venueNames)),
+            }
+            : { kind: 'tents' as const }),
     };
 }
 
@@ -152,7 +168,10 @@ async function sendPlannedEmail(plan: Plan, venueNames: Record<string, string>):
             tables: b.tables,
             baseFee: b.fees.tents,
             logisticsFee: b.fees.logistics,
+            cleaningFee: b.fees.cleaning ?? 0,
             tentName: b.tentName,
+            kind: b.kind === 'extras' ? 'extras' : 'tents',
+            linkedTents: (b.linkedStations ?? []).map(k => stationLabel(k, venueNames)),
         });
         ok = !!res?.success;
     } else {

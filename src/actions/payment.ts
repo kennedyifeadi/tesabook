@@ -14,6 +14,7 @@ import {
 import {
     BOOKING_CURRENCY,
     isSaneEmail,
+    isSettled,
     MAX_EXTRAS,
     normalizePhone,
     parseExtraCount,
@@ -21,7 +22,7 @@ import {
 } from '@/lib/paymentLogic';
 
 // Prices come from the one price list the pages show (src/utils/pricing.ts).
-import { CHAIR_PRICE_PER_DOZEN as CHAIR_PRICE, LOGISTICS_FEE, TABLE_PRICE, TENT_PRICE } from '@/utils/pricing';
+import { CHAIR_PRICE_PER_DOZEN as CHAIR_PRICE, CLEANING_FEE, LOGISTICS_FEE, TABLE_PRICE, TENT_PRICE, TENTS_PER_BOOKING } from '@/utils/pricing';
 
 const MAX_TEXT = 120;
 
@@ -40,8 +41,20 @@ function text(formData: FormData, field: string): string {
     return String(formData.get(field) ?? '').trim();
 }
 
-export async function initiateBooking(formData: FormData, requestedStations: string[]): Promise<BookingResult> {
-    // --- Validate input. Never trust the client. ---
+/** The person's details, as every order asks for them. */
+interface Person {
+    email: string;
+    matricNumber: string;
+    tentName: string;
+    name: string;
+    department: string;
+    phone: string;
+    chairs: number;
+    tables: number;
+}
+
+/** Validates the fields every order shares. Never trust the client. */
+function readPerson(formData: FormData, opts: { departmentOptional?: boolean } = {}): { person: Person } | { error: string } {
     const email = normalizeEmail(text(formData, 'email'));
     const matricNumber = normalizeMatric(text(formData, 'matricNumber'));
     const tentName = text(formData, 'tentName');
@@ -51,60 +64,50 @@ export async function initiateBooking(formData: FormData, requestedStations: str
     const chairs = parseExtraCount(formData.get('chairs'));
     const tables = parseExtraCount(formData.get('tables'));
 
-    const selectedStations = Array.from(new Set(
-        (Array.isArray(requestedStations) ? requestedStations : [])
-            .filter(id => typeof id === 'string' && /^[^:]+::[^:]+$/.test(id) && id.length <= 100)
-    ));
-
-    if (!email || !name || !tentName || !matricNumber || !department || selectedStations.length === 0) {
-        return { success: false, error: "Please fill in every field and pick at least one tent." };
+    if (!email || !name || !tentName || !matricNumber || (!department && !opts.departmentOptional)) {
+        return { error: "Please fill in every field." };
     }
     if ([name, tentName, department, matricNumber].some(v => v.length > MAX_TEXT)) {
-        return { success: false, error: `Each field must be at most ${MAX_TEXT} characters.` };
+        return { error: `Each field must be at most ${MAX_TEXT} characters.` };
     }
     if (!isSaneEmail(email)) {
-        return { success: false, error: "Please enter a valid email address." };
+        return { error: "Please enter a valid email address." };
     }
     if (!phone) {
-        return { success: false, error: "Please enter a valid phone number (digits only, 10 to 15 of them)." };
+        return { error: "Please enter a valid phone number (digits only, 10 to 15 of them)." };
     }
     if (chairs === null || tables === null) {
-        return { success: false, error: `Chairs and tables must be whole numbers from 0 to ${MAX_EXTRAS}.` };
+        return { error: `Chairs and tables must be whole numbers from 0 to ${MAX_EXTRAS}.` };
     }
-    if (selectedStations.length > MAX_TENTS_PER_PERSON) {
-        return { success: false, error: `You can book at most ${MAX_TENTS_PER_PERSON} tents.` };
-    }
+    return { person: { email, matricNumber, tentName, name, department, phone, chairs, tables } };
+}
 
-    const ERCAS_BASE_URL = process.env.NEXT_PUBLIC_ERCAS_BASE_URL;
-    if (!process.env.ERCAS_SECRET_KEY || !ERCAS_BASE_URL) {
+function ercasConfig(): { ercasBaseUrl: string; baseUrl: string } | null {
+    const ercasBaseUrl = process.env.NEXT_PUBLIC_ERCAS_BASE_URL;
+    if (!process.env.ERCAS_SECRET_KEY || !ercasBaseUrl) {
         console.error("CRITICAL: ERCAS_SECRET_KEY or NEXT_PUBLIC_ERCAS_BASE_URL is missing.");
-        return { success: false, error: "Server Configuration Error" };
+        return null;
     }
-    const BASE_URL = process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000';
+    return { ercasBaseUrl, baseUrl: process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000' };
+}
 
-    // --- Price, worked out on the server only ---
-    const fees = {
-        tents: selectedStations.length * TENT_PRICE,
-        chairs: chairs * CHAIR_PRICE,
-        tables: tables * TABLE_PRICE,
-        logistics: LOGISTICS_FEE,
-    };
-    const amountExpected = fees.tents + fees.chairs + fees.tables + fees.logistics;
+function newPaymentReference(): string {
+    return `TESA-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+}
 
-    const paymentReference = `TESA-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+/** The record both kinds of order start from: status pending, no Ercas reference yet. */
+function pendingRecord(
+    paymentReference: string,
+    person: Person,
+    fees: BookingRecord['fees'],
+    extra: Pick<BookingRecord, 'kind' | 'stations'> & Partial<Pick<BookingRecord, 'linkedBookings' | 'linkedStations'>>
+): BookingRecord {
     const now = Date.now();
-
-    const booking: BookingRecord = {
+    const amountExpected = fees.tents + fees.chairs + fees.tables + fees.logistics + (fees.cleaning ?? 0);
+    return {
         paymentReference,
-        stations: selectedStations,
-        email,
-        matricNumber,
-        name,
-        phone,
-        tentName,
-        department,
-        chairs,
-        tables,
+        ...extra,
+        ...person,
         fees,
         amountExpected,
         currency: BOOKING_CURRENCY,
@@ -114,6 +117,130 @@ export async function initiateBooking(formData: FormData, requestedStations: str
         ercasTransactionRef: null,
         receiptSentAt: null,
     };
+}
+
+/**
+ * Asks Ercas for a checkout page for a saved pending booking. If none can be made,
+ * the booking is failed at once (which frees any tents it locked).
+ */
+async function startCheckout(
+    booking: BookingRecord,
+    description: string,
+    config: { ercasBaseUrl: string; baseUrl: string },
+    failure: string
+): Promise<BookingResult> {
+    const { paymentReference } = booking;
+    const payload = {
+        amount: booking.amountExpected,
+        paymentReference,
+        paymentMethods: "card,bank-transfer,ussd,qrcode",
+        customerName: booking.name,
+        customerEmail: booking.email,
+        customerPhoneNumber: booking.phone,
+        redirectUrl: `${config.baseUrl}/payment/callback`,
+        currency: BOOKING_CURRENCY,
+        description,
+        // Returned by Ercas in verify and webhooks: a second way to tie the payment to us.
+        metadata: { paymentReference },
+    };
+
+    let checkoutUrl: string | null = null;
+    let transactionRef: string | null = null;
+
+    try {
+        const response = await fetch(`${config.ercasBaseUrl}/payment/initiate`, {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${process.env.ERCAS_SECRET_KEY}`,
+                'Content-Type': 'application/json',
+                'Accept': 'application/json'
+            },
+            body: JSON.stringify(payload),
+            cache: 'no-store',
+            signal: AbortSignal.timeout(20_000),
+        });
+
+        const rawText = await response.text();
+        let data: { requestSuccessful?: boolean; responseMessage?: string; responseBody?: Record<string, unknown> } | null = null;
+        try {
+            data = JSON.parse(rawText);
+        } catch {
+            console.error(`Ercas initiate returned non-JSON (HTTP ${response.status}) for ${paymentReference}`);
+        }
+
+        const body = data?.responseBody;
+        if (response.ok && data?.requestSuccessful && body) {
+            const echoedRef = body.paymentReference;
+            const url = body.checkoutUrl;
+            const txRef = body.transactionReference;
+            if (echoedRef !== undefined && echoedRef !== paymentReference) {
+                console.error(`Ercas initiate echoed a different paymentReference for ${paymentReference}`);
+            } else if (typeof url !== 'string' || !url.startsWith('https://')) {
+                console.error(`Ercas initiate returned no usable checkoutUrl for ${paymentReference}`);
+            } else if (!isPlausibleErcasRef(txRef)) {
+                console.error(`Ercas initiate returned no transactionReference for ${paymentReference}`);
+            } else {
+                checkoutUrl = url;
+                transactionRef = txRef;
+            }
+        } else if (data) {
+            // Ercas's own wording goes to the log only; the student sees `failure`.
+            console.error(`Ercas initiate refused ${paymentReference} (HTTP ${response.status}): ${data.responseMessage ?? ''}`);
+        }
+    } catch (e) {
+        console.error(`Ercas initiate error for ${paymentReference}:`, e instanceof Error ? e.message : e);
+    }
+
+    if (checkoutUrl && transactionRef) {
+        try {
+            // Verification will only accept a payment carrying this reference.
+            await adminDb().collection(BOOKINGS_COLLECTION).doc(paymentReference).update({ ercasTransactionRef: transactionRef, updatedAt: Date.now() });
+            return { success: true, paymentUrl: checkoutUrl };
+        } catch (e) {
+            console.error(`Could not save Ercas reference for ${paymentReference}:`, e instanceof Error ? e.message : e);
+        }
+    }
+
+    // The student never got a checkout link, so nothing can be paid: free the tents now.
+    try {
+        await failBooking(paymentReference, 'INITIATE_FAILED');
+    } catch (e) {
+        console.error(`Could not release ${paymentReference} after initiate failure:`, e instanceof Error ? e.message : e);
+    }
+    return { success: false, error: failure };
+}
+
+/** A tent booking: one tent with its logistics and cleaning, and optional chairs and tables. */
+export async function initiateBooking(formData: FormData, requestedStations: string[]): Promise<BookingResult> {
+    const read = readPerson(formData);
+    if ('error' in read) return { success: false, error: read.error };
+    const { person } = read;
+
+    const selectedStations = Array.from(new Set(
+        (Array.isArray(requestedStations) ? requestedStations : [])
+            .filter(id => typeof id === 'string' && /^[^:]+::[^:]+$/.test(id) && id.length <= 100)
+    ));
+    if (selectedStations.length === 0) {
+        return { success: false, error: "Please pick at least one tent." };
+    }
+    if (selectedStations.length > TENTS_PER_BOOKING) {
+        // Logistics and cleaning are paid per tent, so each tent is its own booking.
+        return { success: false, error: `You can book one tent at a time (up to ${MAX_TENTS_PER_PERSON} in all). Book this one, then come back for the next.` };
+    }
+
+    const config = ercasConfig();
+    if (!config) return { success: false, error: "Server Configuration Error" };
+
+    // --- Price, worked out on the server only ---
+    const paymentReference = newPaymentReference();
+    const booking = pendingRecord(paymentReference, person, {
+        tents: selectedStations.length * TENT_PRICE,
+        chairs: person.chairs * CHAIR_PRICE,
+        tables: person.tables * TABLE_PRICE,
+        logistics: selectedStations.length * LOGISTICS_FEE,
+        cleaning: selectedStations.length * CLEANING_FEE,
+    }, { kind: 'tents', stations: selectedStations });
+    const { email, matricNumber } = person;
 
     // --- Lock the stations and save the booking record, atomically ---
     try {
@@ -135,6 +262,7 @@ export async function initiateBooking(formData: FormData, requestedStations: str
             const venues = await readVenuesInTx(db, transaction, Object.keys(bySlug));
 
             // Booking limit (src/lib/bookingLimit.ts), counted in the same transaction as the lock.
+            // Chairs-and-tables orders hold no tents, so they never count towards it.
             const limit = checkBookingLimit(
                 [...byEmail.docs, ...byMatric.docs].map(d => d.data() as BookingRecord),
                 email,
@@ -178,90 +306,85 @@ export async function initiateBooking(formData: FormData, requestedStations: str
     }
 
     // --- Ercas: create the checkout ---
-    let description = `Convocation Booking - ${selectedStations.length} Tents (${tentName})`;
-    if (chairs > 0) description += `, ${chairs} Dozen Chairs`;
-    if (tables > 0) description += `, ${tables} Tables`;
-    description += ` + Logistics & Fees`;
+    let description = `Convocation Booking - ${selectedStations.length} Tent (${person.tentName})`;
+    if (person.chairs > 0) description += `, ${person.chairs} Dozen Chairs`;
+    if (person.tables > 0) description += `, ${person.tables} Tables`;
+    description += ` + Logistics, Placement & Cleaning`;
 
-    const payload = {
-        amount: amountExpected,
-        paymentReference,
-        paymentMethods: "card,bank-transfer,ussd,qrcode",
-        customerName: name,
-        customerEmail: email,
-        customerPhoneNumber: phone,
-        redirectUrl: `${BASE_URL}/payment/callback`,
-        currency: BOOKING_CURRENCY,
+    return startCheckout(
+        booking,
         description,
-        // Returned by Ercas in verify and webhooks: a second way to tie the payment to us.
-        metadata: { paymentReference },
-    };
+        config,
+        "We couldn't reach the payment service, so nothing was charged and your tent is still free. Please try again in a minute."
+    );
+}
 
-    let checkoutUrl: string | null = null;
-    let transactionRef: string | null = null;
-    // What the student sees if no checkout could be made. Ercas's own wording goes to the log only.
-    const failure = "We couldn't reach the payment service, so nothing was charged and your tent is still free. Please try again in a minute.";
+/**
+ * More chairs and tables later, tied to the matric number a tent was booked with.
+ * That matric number must hold a paid tent booking. It pays only for the chairs and
+ * tables: logistics and cleaning were paid with the tent.
+ */
+export async function initiateExtrasOrder(formData: FormData): Promise<BookingResult> {
+    const read = readPerson(formData, { departmentOptional: true });
+    if ('error' in read) return { success: false, error: read.error };
+    const { person } = read;
 
+    if (person.chairs === 0 && person.tables === 0) {
+        return { success: false, error: "Add at least one dozen chairs or one table." };
+    }
+
+    const config = ercasConfig();
+    if (!config) return { success: false, error: "Server Configuration Error" };
+
+    const paymentReference = newPaymentReference();
+    let booking: BookingRecord;
     try {
-        const response = await fetch(`${ERCAS_BASE_URL}/payment/initiate`, {
-            method: 'POST',
-            headers: {
-                'Authorization': `Bearer ${process.env.ERCAS_SECRET_KEY}`,
-                'Content-Type': 'application/json',
-                'Accept': 'application/json'
-            },
-            body: JSON.stringify(payload),
-            cache: 'no-store',
-            signal: AbortSignal.timeout(20_000),
+        const db = adminDb();
+        // The tent bookings this order is tied to: paid, with at least one tent booked.
+        const byMatric = await db.collection(BOOKINGS_COLLECTION).where('matricNumber', '==', person.matricNumber).get();
+        const tentBookings = byMatric.docs
+            .map(d => d.data() as BookingRecord)
+            .filter(b => b.kind !== 'extras' && isSettled(b) && (b.bookedStations?.length ?? 0) > 0)
+            .sort((a, b) => a.createdAt - b.createdAt);
+        if (tentBookings.length === 0) {
+            return {
+                success: false,
+                error: "We couldn't find a paid tent booking for this matric number. Use the matric number you booked your tent with.",
+            };
+        }
+
+        booking = pendingRecord(paymentReference, {
+            ...person,
+            department: person.department || tentBookings[0].department,
+        }, {
+            tents: 0,
+            chairs: person.chairs * CHAIR_PRICE,
+            tables: person.tables * TABLE_PRICE,
+            logistics: 0,
+            cleaning: 0,
+        }, {
+            kind: 'extras',
+            stations: [],
+            linkedBookings: tentBookings.map(b => b.paymentReference),
+            linkedStations: tentBookings.flatMap(b => b.bookedStations ?? []),
         });
-
-        const rawText = await response.text();
-        let data: { requestSuccessful?: boolean; responseMessage?: string; responseBody?: Record<string, unknown> } | null = null;
-        try {
-            data = JSON.parse(rawText);
-        } catch {
-            console.error(`Ercas initiate returned non-JSON (HTTP ${response.status}) for ${paymentReference}`);
-        }
-
-        const body = data?.responseBody;
-        if (response.ok && data?.requestSuccessful && body) {
-            const echoedRef = body.paymentReference;
-            const url = body.checkoutUrl;
-            const txRef = body.transactionReference;
-            if (echoedRef !== undefined && echoedRef !== paymentReference) {
-                console.error(`Ercas initiate echoed a different paymentReference for ${paymentReference}`);
-            } else if (typeof url !== 'string' || !url.startsWith('https://')) {
-                console.error(`Ercas initiate returned no usable checkoutUrl for ${paymentReference}`);
-            } else if (!isPlausibleErcasRef(txRef)) {
-                console.error(`Ercas initiate returned no transactionReference for ${paymentReference}`);
-            } else {
-                checkoutUrl = url;
-                transactionRef = txRef;
-            }
-        } else if (data) {
-            console.error(`Ercas initiate refused ${paymentReference} (HTTP ${response.status}): ${data.responseMessage ?? ''}`);
-        }
+        await db.collection(BOOKINGS_COLLECTION).doc(paymentReference).create(booking);
     } catch (e) {
-        console.error(`Ercas initiate error for ${paymentReference}:`, e instanceof Error ? e.message : e);
+        console.error("Chairs-and-tables order failed to save:", e instanceof Error ? e.message : e);
+        return { success: false, error: "We couldn't save your order just now. Please try again in a minute." };
     }
 
-    if (checkoutUrl && transactionRef) {
-        try {
-            // Verification will only accept a payment carrying this reference.
-            await adminDb().collection(BOOKINGS_COLLECTION).doc(paymentReference).update({ ercasTransactionRef: transactionRef, updatedAt: Date.now() });
-            return { success: true, paymentUrl: checkoutUrl };
-        } catch (e) {
-            console.error(`Could not save Ercas reference for ${paymentReference}:`, e instanceof Error ? e.message : e);
-        }
-    }
+    const parts = [
+        person.chairs > 0 ? `${person.chairs} Dozen Chairs` : null,
+        person.tables > 0 ? `${person.tables} Tables` : null,
+    ].filter(Boolean).join(', ');
 
-    // The student never got a checkout link, so nothing can be paid: free the tents now.
-    try {
-        await failBooking(paymentReference, 'INITIATE_FAILED');
-    } catch (e) {
-        console.error(`Could not release ${paymentReference} after initiate failure:`, e instanceof Error ? e.message : e);
-    }
-    return { success: false, error: failure };
+    return startCheckout(
+        booking,
+        `More Chairs and Tables - ${parts} for ${person.tentName} (${person.matricNumber})`,
+        config,
+        "We couldn't reach the payment service, so nothing was charged. Please try again in a minute."
+    );
 }
 
 /**
@@ -287,7 +410,7 @@ export async function verifyTransaction(merchantReference: string, ercasReferenc
             case 'pending':
                 return { success: false, ...view, error: "We're still confirming your payment with Ercas. Please refresh in a moment." };
             case 'failed':
-                return { success: false, ...view, error: "Payment failed or was cancelled. Your tents have been released." };
+                return { success: false, ...view, error: view.kind === 'extras' ? "Payment failed or was cancelled, so the order was not placed." : "Payment failed or was cancelled. Your tents have been released." };
             case 'expired':
                 return { success: false, ...view, error: "This booking expired before a payment was confirmed. If you were charged, please contact the organisers with your reference." };
         }
