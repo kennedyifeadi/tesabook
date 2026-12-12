@@ -56,7 +56,8 @@ export default function StationGrid({ venue, selectedStations, onToggleSelect, o
                                         "aspect-square rounded-lg flex items-center justify-center text-sm font-medium transition-all duration-200 border-2",
                                         // Status colors
                                         station.status === 'available' && "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100 hover:scale-105",
-                                        station.status === 'pending' && "bg-amber-50 border-amber-200 text-amber-700 opacity-80 cursor-not-allowed",
+                                        // 'locked' = someone is paying for it right now; shown as pending.
+                                        (station.status === 'pending' || station.status === 'locked') && "bg-amber-50 border-amber-200 text-amber-700 opacity-80 cursor-not-allowed",
                                         station.status === 'booked' && "bg-rose-50 border-rose-200 text-rose-700 opacity-60 cursor-not-allowed",
                                         // Selection state
                                         isSelected && "bg-emerald-600 text-white border-emerald-600 shadow-md scale-105 ring-2 ring-emerald-200 ring-offset-2"
