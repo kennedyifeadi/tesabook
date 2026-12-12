@@ -10,7 +10,7 @@ import { requireAdminPage } from '@/lib/adminAuth';
 export default async function StatsPage() {
     await requireAdminPage();
 
-    const { stats, venues, attention } = await getBookingStats();
+    const { stats, venues, extrasOrders, attention } = await getBookingStats();
 
     return (
         <div className="min-h-screen bg-gray-50 p-8 pt-10">
@@ -37,7 +37,7 @@ export default async function StatsPage() {
                 <AttentionPanel items={attention} />
 
                 <Suspense fallback={<div className="text-center py-20 text-slate-500">Loading stats...</div>}>
-                    <AdminDashboard stats={stats} venues={venues} />
+                    <AdminDashboard stats={stats} venues={venues} extrasOrders={extrasOrders} />
                 </Suspense>
 
                 <div className="mt-12 text-center text-sm text-gray-400 pb-10">

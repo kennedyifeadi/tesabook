@@ -7,7 +7,7 @@ import type { Firestore } from 'firebase-admin/firestore';
 import { BOOKINGS_COLLECTION } from '@/lib/paymentConfirm';
 import { bookedByFromBooking } from '@/lib/paymentLogic';
 import { joinStations, SECTIONS_COLLECTION, STATION_HOLDS_COLLECTION, type HoldMap } from '@/lib/stationData';
-import type { BookedBy, BookingRecord, PublicStation, Venue } from '@/types/venue';
+import type { BookedBy, BookingRecord, ExtrasOrder, PublicStation, Venue } from '@/types/venue';
 import { buildAttentionList, type AttentionItem } from '@/lib/attention';
 
 /** A station not yet migrated may still carry its old bookedBy; used only when there is no booking record. */
@@ -27,8 +27,40 @@ export async function loadAttentionItems(db: Firestore): Promise<AttentionItem[]
     return buildAttentionList(flagged.docs.map(d => d.data() as BookingRecord), venueNames);
 }
 
-/** Every venue, with `bookedBy` filled in on booked stations: the shape AdminDashboard reads. */
-export async function loadAdminVenues(db: Firestore): Promise<Venue[]> {
+function tentLabel(key: string, venueNames: Record<string, string>): string {
+    const i = key.indexOf('::');
+    if (i < 0) return key;
+    const slug = key.slice(0, i);
+    return `${venueNames[slug] ?? slug}, Tent ${key.slice(i + 2)}`;
+}
+
+/** A paid chairs-and-tables order, in the shape the dashboard lists it. */
+export function toExtrasOrder(booking: BookingRecord, venueNames: Record<string, string>): ExtrasOrder {
+    const cleaningFee = booking.fees.cleaning ?? 0;
+    return {
+        paymentReference: booking.paymentReference,
+        name: booking.name,
+        email: booking.email,
+        phone: booking.phone,
+        matricNumber: booking.matricNumber,
+        department: booking.department,
+        tentName: booking.tentName,
+        linkedTents: (booking.linkedStations ?? []).map(k => tentLabel(k, venueNames)),
+        chairs: booking.chairs,
+        tables: booking.tables,
+        rentalTotal: booking.fees.chairs + booking.fees.tables,
+        logisticsFee: booking.fees.logistics,
+        cleaningFee,
+        total: booking.amountExpected,
+        paidAt: booking.confirmedAt ?? booking.updatedAt,
+    };
+}
+
+/**
+ * Everything the dashboard lists: every venue with `bookedBy` filled in on booked
+ * stations, and the paid chairs-and-tables orders (oldest first), which hold no tent.
+ */
+export async function loadAdminData(db: Firestore): Promise<{ venues: Venue[]; extrasOrders: ExtrasOrder[] }> {
     const [sections, holdDocs, bookingDocs] = await Promise.all([
         db.collection(SECTIONS_COLLECTION).get(),
         db.collection(STATION_HOLDS_COLLECTION).get(),
@@ -40,7 +72,7 @@ export async function loadAdminVenues(db: Firestore): Promise<Venue[]> {
     const bookings = new Map<string, BookingRecord>();
     bookingDocs.docs.forEach(d => bookings.set(d.id, d.data() as BookingRecord));
 
-    return sections.docs.map(doc => {
+    const venues = sections.docs.map(doc => {
         const data = doc.data() as Venue & { stations?: PublicStation[] };
         const rawStations = data.stations || [];
         const stations = joinStations(rawStations, holdsBySlug.get(doc.id)).map((station, i) => {
@@ -51,4 +83,18 @@ export async function loadAdminVenues(db: Firestore): Promise<Venue[]> {
         });
         return { name: data.name, capacity: data.capacity, stations };
     });
+
+    const venueNames: Record<string, string> = {};
+    sections.docs.forEach(d => { venueNames[d.id] = String(d.get('name') ?? d.id); });
+    const extrasOrders = Array.from(bookings.values())
+        .filter(b => b.kind === 'extras' && b.status === 'paid')
+        .map(b => toExtrasOrder(b, venueNames))
+        .sort((a, b) => (a.paidAt ?? 0) - (b.paidAt ?? 0));
+
+    return { venues, extrasOrders };
+}
+
+/** Every venue, with `bookedBy` filled in on booked stations. */
+export async function loadAdminVenues(db: Firestore): Promise<Venue[]> {
+    return (await loadAdminData(db)).venues;
 }

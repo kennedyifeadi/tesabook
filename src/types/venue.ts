@@ -33,7 +33,11 @@ export interface BookedBy {
     fees?: {
         base: number;
         logistics: number;
+        /** Older bookings had no separate cleaning fee. */
+        cleaning?: number;
         rentalTotal: number;
+        /** What the booking was charged, as worked out when it was made. */
+        total?: number;
     };
 }
 
@@ -69,10 +73,21 @@ export interface Venue {
  */
 export type BookingStatus = 'pending' | 'paid' | 'needs_attention' | 'failed' | 'expired';
 
+/** A tent booking, or chairs and tables on their own (no tent). Missing = tents. */
+export type BookingKind = 'tents' | 'extras';
+
 export interface BookingRecord {
     paymentReference: string;
-    /** `venueSlug::stationId` for every tent in this booking. */
+    /** Missing on bookings made before chairs-and-tables orders existed: those are tents. */
+    kind?: BookingKind;
+    /** `venueSlug::stationId` for every tent in this booking. Empty for a chairs-and-tables order. */
     stations: string[];
+    /**
+     * Chairs-and-tables order: the paid tent bookings of the matric number it was
+     * ordered under, and their tents (`venueSlug::stationId`), so admins know where to bring them.
+     */
+    linkedBookings?: string[];
+    linkedStations?: string[];
     email: string; // normalized
     matricNumber: string; // normalized
     name: string;
@@ -85,7 +100,10 @@ export interface BookingRecord {
         tents: number;
         chairs: number;
         tables: number;
+        /** Logistics and placement, per tent (on older bookings: logistics and cleaning together, per booking). */
         logistics: number;
+        /** Cleaning, per tent. Missing on bookings made before cleaning was charged separately. */
+        cleaning?: number;
     };
     /** Worked out on the server at initiate time. */
     amountExpected: number;
@@ -114,4 +132,25 @@ export interface BookingRecord {
     failureReason?: string;
     /** Set when scripts/migrate-private-station-data.ts rebuilt this record from old station data. */
     migratedAt?: number;
+}
+
+/** A paid chairs-and-tables order (no tent), as the admin dashboard shows it. */
+export interface ExtrasOrder {
+    paymentReference: string;
+    name: string;
+    email: string;
+    phone: string;
+    matricNumber: string;
+    department: string;
+    tentName: string;
+    /** The tents of the tent bookings it is tied to, as "Venue, Tent 4". */
+    linkedTents: string[];
+    chairs: number;
+    tables: number;
+    rentalTotal: number;
+    logisticsFee: number;
+    cleaningFee: number;
+    total: number;
+    /** When the payment was confirmed. */
+    paidAt?: number;
 }

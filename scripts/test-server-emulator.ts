@@ -4,7 +4,8 @@
 //
 // Covers: initiateBooking (lock + booking limit via queries), verifyTransaction
 // (paid), expireStaleBookings (release), the admin dashboard join, the cron
-// route's auth, and the one-off migration on old-style data.
+// route's auth, the one-off migration on old-style data, and chairs-and-tables
+// orders (initiateExtrasOrder).
 
 import assert from 'node:assert/strict';
 import { execSync } from 'node:child_process';
@@ -101,9 +102,9 @@ const BEN = { email: 'ben@example.com', matricNumber: 'U2019/222222', name: 'Ben
 async function main() {
     // Dynamic imports, so the server-only stand-in above is in place first.
     const { adminDb } = await import('../src/lib/firebaseAdmin');
-    const { initiateBooking, verifyTransaction } = await import('../src/actions/payment');
+    const { initiateBooking, initiateExtrasOrder, verifyTransaction } = await import('../src/actions/payment');
     const { expireStaleBookings } = await import('../src/lib/paymentConfirm');
-    const { loadAdminVenues, loadAttentionItems } = await import('../src/lib/adminData');
+    const { loadAdminData, loadAdminVenues, loadAttentionItems } = await import('../src/lib/adminData');
     const cron = await import('../src/app/api/cron/cleanup/route');
     const { LOCK_TIMEOUT_MS } = await import('../src/utils/constants');
 
@@ -126,30 +127,44 @@ async function main() {
     console.log('Server Firestore paths (Admin SDK, emulator)');
 
     let adaRef = '';
-    await test('initiate locks tents; public doc gets only id + status', async () => {
-        const r = await initiateBooking(form(ADA), ['hall-a::1', 'hall-a::2']);
+    await test('initiate locks the tent; public doc gets only id + status', async () => {
+        const r = await initiateBooking(form(ADA), ['hall-a::1']);
         assert.equal(r.success, true, r.error);
         adaRef = refOf(r.paymentUrl);
         const stations = await section('hall-a');
         for (const s of stations) assert.deepEqual(Object.keys(s).sort(), ['id', 'status']);
-        assert.deepEqual(stations.slice(0, 3).map(s => s.status), ['locked', 'locked', 'available']);
-        const h = await holds('hall-a');
-        assert.equal(h['1'].paymentReference, adaRef);
-        assert.equal(h['2'].paymentReference, adaRef);
+        assert.deepEqual(stations.slice(0, 3).map(s => s.status), ['locked', 'available', 'available']);
+        assert.equal((await holds('hall-a'))['1'].paymentReference, adaRef);
         const b = await bookingDoc(adaRef);
         assert.equal(b.status, 'pending');
         assert.match(b.ercasTransactionRef, /^ERCS\|/);
         assert.equal(b.email, 'ada@example.com');
     });
 
-    await test('the amount sent to Ercas uses the current prices (2 canopies, 1 dozen chairs)', async () => {
+    await test('two tents in one booking are refused: one tent at a time', async () => {
+        const r = await initiateBooking(form(ADA), ['hall-a::2', 'hall-a::3']);
+        assert.equal(r.success, false);
+        assert.match(r.error ?? '', /one tent at a time/);
+        assert.equal((await section('hall-a'))[1].status, 'available', 'nothing was locked');
+    });
+
+    await test('the amount sent to Ercas uses the current prices (1 canopy, 1 dozen chairs)', async () => {
         // Written out on purpose: a price change must be a deliberate edit here too.
-        // 2 x 8,000 canopy + 1 x 3,500 chairs + 0 tables + 5,500 logistics and cleaning
+        // 8,000 canopy + 3,500 chairs + 5,000 logistics and placement + 1,500 cleaning (both per tent)
         const sent = Array.from(ercasTx.values()).find(t => t.paymentReference === adaRef)!;
-        assert.equal(sent.amount, 25000);
+        assert.equal(sent.amount, 18000);
         const b = await bookingDoc(adaRef);
-        assert.equal(b.amountExpected, 25000);
-        assert.deepEqual(b.fees, { tents: 16000, chairs: 3500, tables: 0, logistics: 5500 });
+        assert.equal(b.amountExpected, 18000);
+        assert.deepEqual(b.fees, { tents: 8000, chairs: 3500, tables: 0, logistics: 5000, cleaning: 1500 });
+        assert.equal(b.kind, 'tents');
+    });
+
+    let ada2Ref = '';
+    await test('a second tent is its own booking and pays its own logistics and cleaning', async () => {
+        const r = await initiateBooking(form({ ...ADA, chairs: '0' }), ['hall-a::2']);
+        assert.equal(r.success, true, r.error);
+        ada2Ref = refOf(r.paymentUrl);
+        assert.equal((await bookingDoc(ada2Ref)).amountExpected, 8000 + 5000 + 1500);
     });
 
     await test('Ercas refusing the checkout: plain message for the student, tent freed at once', async () => {
@@ -161,17 +176,19 @@ async function main() {
     });
 
     await test('booking limit by email (query in the transaction) refuses a 4th tent', async () => {
-        const r = await initiateBooking(form({ ...ADA, matricNumber: 'U2019/999999' }), ['hall-b::1', 'hall-b::2']);
+        const third = await initiateBooking(form({ ...ADA, matricNumber: 'U2019/999999' }), ['hall-b::5']);
+        assert.equal(third.success, true, third.error);
+        const r = await initiateBooking(form({ ...ADA, matricNumber: 'U2019/999999' }), ['hall-b::1']);
         assert.equal(r.success, false);
-        assert.equal(r.error, 'This email address already holds 2 of 3 allowed tents, so you can book 1 more.');
+        assert.equal(r.error, 'This email address already holds 3 of 3 allowed tents, so no more tents can be booked.');
         assert.equal((await section('hall-b'))[0].status, 'available', 'nothing was locked');
     });
 
-    await test('booking limit by matric refuses too; a 3rd tent is still allowed', async () => {
-        const refused = await initiateBooking(form({ ...ADA, email: 'other@example.com' }), ['hall-b::1', 'hall-b::2']);
-        assert.equal(refused.error, 'This matric number already holds 2 of 3 allowed tents, so you can book 1 more.');
-        const ok = await initiateBooking(form({ ...ADA, email: 'other@example.com' }), ['hall-b::5']);
+    await test('booking limit by matric refuses too, after a 3rd tent', async () => {
+        const ok = await initiateBooking(form({ ...ADA, email: 'other@example.com' }), ['hall-b::3']);
         assert.equal(ok.success, true, ok.error);
+        const refused = await initiateBooking(form({ ...ADA, email: 'other@example.com' }), ['hall-b::1']);
+        assert.equal(refused.error, 'This matric number already holds 3 of 3 allowed tents, so no more tents can be booked.');
     });
 
     await test('a locked tent cannot be taken by someone else', async () => {
@@ -180,18 +197,21 @@ async function main() {
         assert.equal(r.error, 'Tent 1 is no longer available.');
     });
 
-    await test('verify (callback) books the tents and sends one receipt', async () => {
+    await test('verify (callback) books the tent and sends one receipt', async () => {
         const r = await verifyTransaction(adaRef);
         assert.equal(r.success, true, r.error);
         assert.equal(r.status, 'paid');
         assert.equal(emailsSent, 1);
-        const stations = await section('hall-a');
-        assert.deepEqual(stations.slice(0, 2), [{ id: '1', status: 'booked' }, { id: '2', status: 'booked' }]);
+        assert.deepEqual((await section('hall-a'))[0], { id: '1', status: 'booked' });
         assert.equal((await holds('hall-a'))['1'].paymentReference, adaRef);
         assert.equal((await bookingDoc(adaRef)).status, 'paid');
         const again = await verifyTransaction(adaRef);
         assert.equal(again.status, 'paid');
         assert.equal(emailsSent, 1, 'no second receipt');
+        const second = await verifyTransaction(ada2Ref);
+        assert.equal(second.status, 'paid');
+        assert.equal(emailsSent, 2);
+        assert.deepEqual((await section('hall-a'))[1], { id: '2', status: 'booked' });
     });
 
     let benRef = '';
@@ -297,6 +317,96 @@ async function main() {
         for (const d of all.docs) {
             for (const s of d.get('stations') as Record<string, unknown>[]) assert.deepEqual(Object.keys(s).sort(), ['id', 'status']);
         }
+    });
+
+    console.log('Chairs-and-tables orders');
+
+    const hallABefore = JSON.stringify(await section('hall-a'));
+    const bookingCount = async () => (await db.collection('bookings').count().get()).data().count;
+    // The extras form has no department field: it comes from the tent booking.
+    const { department: _department, ...ADA_EXTRAS } = ADA;
+    void _department;
+
+    await test('an order with no chairs and no tables is refused and saves nothing', async () => {
+        const before = await bookingCount();
+        const none = await initiateExtrasOrder(form({ ...ADA_EXTRAS, chairs: '0', tables: '0' }));
+        assert.equal(none.success, false);
+        assert.equal(none.error, 'Add at least one dozen chairs or one table.');
+        assert.equal(await bookingCount(), before);
+    });
+
+    await test('an order needs a matric number with a paid tent booking', async () => {
+        const before = await bookingCount();
+        const unknown = await initiateExtrasOrder(form({ ...ADA_EXTRAS, matricNumber: 'U2019/000000', chairs: '2' }));
+        assert.equal(unknown.success, false);
+        assert.match(unknown.error ?? '', /couldn't find a paid tent booking for this matric number/);
+        // BEN booked a tent but never paid (it expired): still refused.
+        const unpaid = await initiateExtrasOrder(form({ ...BEN, chairs: '2' }));
+        assert.match(unpaid.error ?? '', /couldn't find a paid tent booking/);
+        assert.equal(await bookingCount(), before);
+    });
+
+    let extrasRef = '';
+    await test('a matric number with paid tents can order more, even at the 3-tent limit', async () => {
+        const r = await initiateExtrasOrder(form({ ...ADA_EXTRAS, chairs: '2', tables: '1' }));
+        assert.equal(r.success, true, r.error);
+        extrasRef = refOf(r.paymentUrl);
+        const b = await bookingDoc(extrasRef);
+        assert.equal(b.kind, 'extras');
+        assert.deepEqual(b.stations, []);
+        assert.deepEqual(b.linkedBookings, [adaRef, ada2Ref], 'only the paid tent bookings, oldest first');
+        assert.deepEqual(b.linkedStations, ['hall-a::1', 'hall-a::2']);
+        assert.equal(b.department, 'Civil', 'taken from the tent booking');
+        assert.equal(b.status, 'pending');
+        assert.equal(JSON.stringify(await section('hall-a')), hallABefore, 'no tent touched');
+    });
+
+    await test('the order pays only the chairs and tables: no logistics or cleaning again', async () => {
+        // 2 x 3,500 chairs + 1 x 3,000 table
+        const sent = Array.from(ercasTx.values()).find(t => t.paymentReference === extrasRef)!;
+        assert.equal(sent.amount, 10000);
+        const b = await bookingDoc(extrasRef);
+        assert.equal(b.amountExpected, 10000);
+        assert.deepEqual(b.fees, { tents: 0, chairs: 7000, tables: 3000, logistics: 0, cleaning: 0 });
+    });
+
+    await test('paying the order confirms it, sends one receipt, and names the tents', async () => {
+        const sentBefore = emailsSent;
+        const r = await verifyTransaction(extrasRef);
+        assert.equal(r.success, true, r.error);
+        assert.equal(r.status, 'paid');
+        assert.equal(r.kind, 'extras');
+        assert.deepEqual(r.linkedTents, ['Hall A - Tent 1', 'Hall A - Tent 2'], 'same labels as the tents of a tent booking');
+        assert.equal(r.chairs, 2);
+        assert.equal(r.tables, 1);
+        assert.deepEqual(r.stations, []);
+        assert.equal(emailsSent, sentBefore + 1);
+        await verifyTransaction(extrasRef);
+        assert.equal(emailsSent, sentBefore + 1, 'no second receipt');
+        assert.equal(JSON.stringify(await section('hall-a')), hallABefore, 'still no tent touched');
+    });
+
+    await test('the admin dashboard lists the paid order with its tents', async () => {
+        const { extrasOrders } = await loadAdminData(db);
+        assert.equal(extrasOrders.length, 1);
+        const o = extrasOrders[0];
+        assert.equal(o.paymentReference, extrasRef);
+        assert.deepEqual(o.linkedTents, ['Hall A, Tent 1', 'Hall A, Tent 2']);
+        assert.equal(o.tentName, 'Ada Family');
+        assert.equal(o.total, 10000);
+        assert.equal(o.logisticsFee + o.cleaningFee, 0);
+    });
+
+    await test('a failed payment for an order touches no tent and is not listed', async () => {
+        const r = await initiateExtrasOrder(form({ ...ADA_EXTRAS, chairs: '1' }));
+        assert.equal(r.success, true, r.error);
+        const ref = refOf(r.paymentUrl);
+        verifyStatus.set(ref, 'FAILED');
+        const v = await verifyTransaction(ref);
+        assert.equal(v.status, 'failed');
+        assert.equal(v.error, 'Payment failed or was cancelled, so the order was not placed.');
+        assert.equal(JSON.stringify(await section('hall-a')), hallABefore);
+        assert.equal((await loadAdminData(db)).extrasOrders.length, 1);
     });
 
     console.log(`\n${passed} passed`);

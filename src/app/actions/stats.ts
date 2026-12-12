@@ -2,9 +2,9 @@
 
 import { adminDb } from '@/lib/firebaseAdmin';
 import { requireAdmin } from '@/lib/adminAuth';
-import { loadAdminVenues, loadAttentionItems } from '@/lib/adminData';
+import { loadAdminData, loadAttentionItems } from '@/lib/adminData';
 import type { AttentionItem } from '@/lib/attention';
-import type { Venue } from '@/types/venue';
+import type { ExtrasOrder, Venue } from '@/types/venue';
 
 interface BookingStats {
     totalTents: number;
@@ -16,6 +16,8 @@ export async function getBookingStats(): Promise<{
     success: boolean;
     stats: BookingStats;
     venues: Venue[];
+    /** Paid chairs-and-tables orders (no tent). */
+    extrasOrders: ExtrasOrder[];
     /** Paid bookings an admin must finish by hand. Null if they could not be loaded. */
     attention: AttentionItem[] | null;
 }> {
@@ -27,6 +29,7 @@ export async function getBookingStats(): Promise<{
     let totalChairs = 0;
     let totalTables = 0;
     const allVenues: Venue[] = [];
+    let extrasOrders: ExtrasOrder[] = [];
     const db = adminDb();
 
     // Loaded separately so a failure here never hides the venue list, and vice versa.
@@ -38,7 +41,13 @@ export async function getBookingStats(): Promise<{
     try {
         // Public stations joined on the server with holds and bookings (src/lib/adminData.ts).
         // Admin-only data: sent to the authenticated dashboard, never stored publicly.
-        for (const venue of await loadAdminVenues(db)) {
+        const data = await loadAdminData(db);
+        extrasOrders = data.extrasOrders;
+        for (const order of extrasOrders) {
+            totalChairs += order.chairs;
+            totalTables += order.tables;
+        }
+        for (const venue of data.venues) {
             allVenues.push(venue);
             const stations = venue.stations || [];
 
@@ -65,6 +74,7 @@ export async function getBookingStats(): Promise<{
                 totalTables
             },
             venues: allVenues,
+            extrasOrders,
             attention: await attentionPromise,
         };
 
@@ -79,6 +89,7 @@ export async function getBookingStats(): Promise<{
                 totalTables: 0
             },
             venues: [],
+            extrasOrders: [],
             attention: await attentionPromise,
         };
     }

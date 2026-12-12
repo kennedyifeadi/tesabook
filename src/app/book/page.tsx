@@ -9,25 +9,25 @@ import { Toaster, toast } from "sonner";
 import BookingModal from "@/components/BookingModal";
 import { Venue } from "@/types/venue";
 import { IS_BOOKING_CLOSED } from "@/utils/constants";
-import { LOGISTICS_FEE, TENT_PRICE } from "@/utils/pricing";
+import { TENT_FEES, TENT_PRICE } from "@/utils/pricing";
 
 export default function BookPage() {
   const { sections, loading, error } = useRealTimeSections();
   const [selectedVenue, setSelectedVenue] = useState<Venue | null>(null);
   const [selectedStations, setSelectedStations] = useState<string[]>([]);
   const [isBookingModalOpen, setIsBookingModalOpen] = useState(false);
+  const [isExtrasOpen, setIsExtrasOpen] = useState(false);
 
   const handleToggleSelect = (stationId: string, venueSlug: string) => {
     const fullId = `${venueSlug}::${stationId}`;
     if (selectedStations.includes(fullId)) {
       setSelectedStations(prev => prev.filter(id => id !== fullId));
     } else {
-      // Limit check
-      if (selectedStations.length >= 3) {
-        toast.error("Maximum 3 stations allowed!");
-        return;
+      // One tent per booking: logistics and cleaning are paid per tent.
+      if (selectedStations.length > 0) {
+        toast.info("You book one tent at a time (up to 3). We switched your pick to this tent.");
       }
-      setSelectedStations(prev => [...prev, fullId]);
+      setSelectedStations([fullId]);
     }
   };
 
@@ -65,6 +65,25 @@ export default function BookPage() {
             ))}
           </div>
         )}
+
+        {!loading && sections.length > 0 && (
+          <section aria-labelledby="extras-heading" className="mt-10 bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center gap-5 sm:justify-between">
+            <div className="max-w-xl">
+              <h2 id="extras-heading" className="text-lg font-bold text-slate-900">Need more chairs or tables?</h2>
+              <p className="text-slate-600 mt-1 text-sm leading-relaxed">
+                Already booked and paid for your tent? Order more chairs and tables with the matric number you booked it with.
+                We bring them to your tent, and you pay only for the chairs and tables.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsExtrasOpen(true)}
+              className="shrink-0 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white px-5 py-3 rounded-xl font-semibold text-sm transition"
+            >
+              Buy more chairs and tables
+            </button>
+          </section>
+        )}
       </main>
 
       {/* Modal */}
@@ -84,7 +103,7 @@ export default function BookPage() {
       {selectedStations.length > 0 && (
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-indigo-900 text-white px-6 py-3 rounded-full hover:scale-105 transition shadow-lg flex items-center gap-4 z-40">
           <span className="font-medium">
-            {selectedStations.length} Selected (₦{(selectedStations.length * TENT_PRICE).toLocaleString()} + ₦{LOGISTICS_FEE.toLocaleString()} logistics and cleaning)
+            1 tent (₦{TENT_PRICE.toLocaleString()} + ₦{TENT_FEES.toLocaleString()} logistics, placement and cleaning)
           </span>
           <button
             onClick={() => setIsBookingModalOpen(true)}
@@ -99,6 +118,13 @@ export default function BookPage() {
         <BookingModal
           selectedStations={selectedStations}
           onClose={() => setIsBookingModalOpen(false)}
+        />
+      )}
+
+      {isExtrasOpen && (
+        <BookingModal
+          mode="extras"
+          onClose={() => setIsExtrasOpen(false)}
         />
       )}
 

@@ -18,7 +18,12 @@ interface ReceiptData {
     tables?: number;
     baseFee?: number;
     logisticsFee?: number;
+    cleaningFee?: number;
     tentName?: string;
+    /** A chairs-and-tables order (no tent) or a tent booking. */
+    kind?: 'tents' | 'extras';
+    /** Chairs-and-tables order: the tents it goes to. */
+    linkedTents?: string[];
 }
 
 export async function sendReceipt(data: ReceiptData): Promise<SendResult> {
@@ -31,7 +36,9 @@ export async function sendReceipt(data: ReceiptData): Promise<SendResult> {
         const { error } = await resend.emails.send({
             from: FROM(),
             to: [data.email],
-            subject: `Booking Confirmed - ${data.transactionRef}`,
+            subject: data.kind === 'extras'
+                ? `Chairs and Tables Order Confirmed - ${data.transactionRef}`
+                : `Booking Confirmed - ${data.transactionRef}`,
             react: <BookingReceipt
                 customerName={data.name}
                 bookingDetails={data.bookingDetails}
@@ -42,7 +49,10 @@ export async function sendReceipt(data: ReceiptData): Promise<SendResult> {
                 tables={data.tables}
                 baseFee={data.baseFee}
                 logisticsFee={data.logisticsFee}
+                cleaningFee={data.cleaningFee}
                 tentName={data.tentName}
+                kind={data.kind}
+                linkedTents={data.linkedTents}
             />,
         });
 

@@ -1,5 +1,5 @@
-import type { Station, Venue } from '@/types/venue';
-import { LOGISTICS_FEE, TENT_PRICE, bookingTotal, rentalTotal } from '@/utils/pricing';
+import type { ExtrasOrder, Station, Venue } from '@/types/venue';
+import { CLEANING_FEE, LOGISTICS_FEE, TENT_PRICE, rentalTotal } from '@/utils/pricing';
 
 /** One tent (station) inside a booking, with the venue it belongs to. */
 export interface BookedTent {
@@ -12,8 +12,10 @@ export interface BookedTent {
  * One booking = every booked station that shares a payment reference.
  *
  * Rentals and fees are copied onto every station of a multi-tent booking, so they
- * are read once per booking here. `fees.base` is ignored on purpose: older records
- * saved it as 0, so tent fees are always derived from the number of tents.
+ * are read once per booking here. The fees and total are the ones the booking was
+ * charged (stored on it), so a later price change does not rewrite old bookings.
+ * `fees.base` is ignored on purpose: older records saved it as 0, so the tent fee
+ * is what is left of the total after rentals, logistics and cleaning.
  */
 export interface Booking {
     key: string;
@@ -25,12 +27,15 @@ export interface Booking {
     tentTotal: number;
     rentalTotal: number;
     logisticsFee: number;
+    cleaningFee: number;
     total: number;
     bookedAt?: number;
 }
 
 export interface BookingTotals {
     bookings: number;
+    /** Chairs-and-tables orders (no tent). */
+    extrasOrders: number;
     tents: number;
     chairs: number;
     tables: number;
@@ -64,6 +69,13 @@ export function groupBookings(venues: Venue[]): Booking[] {
         const chairs = rentals?.chairs || 0;
         const tables = rentals?.tables || 0;
         const lockedTimes = tents.map(t => t.station.lockedAt).filter((t): t is number => !!t);
+        const fees = tents.find(t => t.station.bookedBy?.fees)?.station.bookedBy?.fees;
+
+        // Stored fees when the booking has them; today's prices only for very old records.
+        const rentals$ = fees?.rentalTotal ?? rentalTotal({ chairs, tables });
+        const logisticsFee = fees?.logistics ?? tents.length * LOGISTICS_FEE;
+        const cleaningFee = fees ? fees.cleaning ?? 0 : tents.length * CLEANING_FEE;
+        const total = fees?.total ?? tents.length * TENT_PRICE + rentals$ + logisticsFee + cleaningFee;
 
         return {
             key,
@@ -72,25 +84,37 @@ export function groupBookings(venues: Venue[]): Booking[] {
             tents,
             chairs,
             tables,
-            tentTotal: tents.length * TENT_PRICE,
-            rentalTotal: rentalTotal({ chairs, tables }),
-            logisticsFee: LOGISTICS_FEE,
-            total: bookingTotal({ tents: tents.length, chairs, tables }),
+            tentTotal: total - rentals$ - logisticsFee - cleaningFee,
+            rentalTotal: rentals$,
+            logisticsFee,
+            cleaningFee,
+            total,
             bookedAt: lockedTimes.length ? Math.min(...lockedTimes) : undefined,
         };
     });
 }
 
-export function summarizeBookings(bookings: Booking[]): BookingTotals {
-    return bookings.reduce<BookingTotals>(
+export function summarizeBookings(bookings: Booking[], extrasOrders: ExtrasOrder[] = []): BookingTotals {
+    const fromTents = bookings.reduce<BookingTotals>(
         (acc, b) => ({
+            ...acc,
             bookings: acc.bookings + 1,
             tents: acc.tents + b.tents.length,
             chairs: acc.chairs + b.chairs,
             tables: acc.tables + b.tables,
             revenue: acc.revenue + b.total,
         }),
-        { bookings: 0, tents: 0, chairs: 0, tables: 0, revenue: 0 }
+        { bookings: 0, extrasOrders: 0, tents: 0, chairs: 0, tables: 0, revenue: 0 }
+    );
+    return extrasOrders.reduce<BookingTotals>(
+        (acc, o) => ({
+            ...acc,
+            extrasOrders: acc.extrasOrders + 1,
+            chairs: acc.chairs + o.chairs,
+            tables: acc.tables + o.tables,
+            revenue: acc.revenue + o.total,
+        }),
+        fromTents
     );
 }
 
@@ -109,6 +133,7 @@ export function csvCell(value: string | number | null | undefined): string {
 }
 
 export const CSV_HEADERS = [
+    'Order Type',
     'Venue Name',
     'Tent ID',
     'Preferred Tent Name',
@@ -122,18 +147,19 @@ export const CSV_HEADERS = [
     'Chairs (dozens)',
     'Tables',
     'Rental Total',
-    'Logistics Fee',
+    'Logistics and Placement',
+    'Cleaning',
     'Booking Total',
     'Date Booked',
 ];
 
 /**
- * Builds the bookings CSV: one row per tent. Chairs, tables, rental total, logistics
- * and booking total appear only on the first row of each booking, so summing
- * "Booking Total" (or "Tent Fee" + "Rental Total" + "Logistics Fee") gives the real revenue.
+ * Builds the bookings CSV: one row per tent, then one row per chairs-and-tables order.
+ * Chairs, tables, rental total, logistics, cleaning and booking total appear only on
+ * the first row of each booking, so summing "Booking Total" gives the real revenue.
  * Starts with a UTF-8 BOM so Excel shows ₦ and other non-ASCII text correctly.
  */
-export function buildBookingsCsv(bookings: Booking[], formatDate: (ts?: number) => string): string {
+export function buildBookingsCsv(bookings: Booking[], formatDate: (ts?: number) => string, extrasOrders: ExtrasOrder[] = []): string {
     const lines = [CSV_HEADERS.map(csvCell).join(',')];
 
     for (const booking of bookings) {
@@ -141,6 +167,7 @@ export function buildBookingsCsv(bookings: Booking[], formatDate: (ts?: number) 
             const isFirst = index === 0;
             const bookedBy = tent.station.bookedBy ?? booking.bookedBy;
             const row: (string | number | undefined)[] = [
+                'Tent booking',
                 tent.venueName,
                 tent.station.id,
                 bookedBy.tentName,
@@ -150,16 +177,41 @@ export function buildBookingsCsv(bookings: Booking[], formatDate: (ts?: number) 
                 bookedBy.email,
                 booking.paymentReference,
                 booking.tents.length,
-                TENT_PRICE,
+                isFirst ? booking.tentTotal : undefined,
                 isFirst ? booking.chairs : undefined,
                 isFirst ? booking.tables : undefined,
                 isFirst ? booking.rentalTotal : undefined,
                 isFirst ? booking.logisticsFee : undefined,
+                isFirst ? booking.cleaningFee : undefined,
                 isFirst ? booking.total : undefined,
                 formatDate(tent.station.lockedAt ?? booking.bookedAt),
             ];
             lines.push(row.map(csvCell).join(','));
         });
+    }
+
+    for (const order of extrasOrders) {
+        const row: (string | number | undefined)[] = [
+            'Chairs and tables',
+            order.linkedTents.join('; '),
+            undefined,
+            order.tentName,
+            order.name,
+            order.matricNumber,
+            order.phone,
+            order.email,
+            order.paymentReference,
+            0,
+            0,
+            order.chairs,
+            order.tables,
+            order.rentalTotal,
+            order.logisticsFee,
+            order.cleaningFee,
+            order.total,
+            formatDate(order.paidAt),
+        ];
+        lines.push(row.map(csvCell).join(','));
     }
 
     return '﻿' + lines.join('\r\n') + '\r\n';
