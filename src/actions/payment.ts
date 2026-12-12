@@ -344,7 +344,7 @@ export async function initiateExtrasOrder(formData: FormData): Promise<BookingRe
         const byMatric = await db.collection(BOOKINGS_COLLECTION).where('matricNumber', '==', person.matricNumber).get();
         const tentBookings = byMatric.docs
             .map(d => d.data() as BookingRecord)
-            .filter(b => b.kind !== 'extras' && isSettled(b) && (b.bookedStations?.length ?? 0) > 0)
+            .filter(b => (b.kind ?? 'tents') === 'tents' && isSettled(b) && (b.bookedStations?.length ?? 0) > 0)
             .sort((a, b) => a.createdAt - b.createdAt);
         if (tentBookings.length === 0) {
             return {

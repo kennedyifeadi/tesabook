@@ -92,7 +92,12 @@ export default function AdminDashboard({ venues, extrasOrders = [] }: AdminDashb
     };
 
     const statCards = [
-        { label: 'Total Tents Booked', value: totals.tents.toLocaleString(), note: `${totals.bookings} booking${totals.bookings === 1 ? '' : 's'}`, Icon: Tent },
+        {
+            label: 'Total Tents Booked',
+            value: totals.tents.toLocaleString(),
+            note: `${totals.bookings} booking${totals.bookings === 1 ? '' : 's'}${totals.reservedTents > 0 ? `, incl. ${totals.reservedTents} reserved (not paid)` : ''}`,
+            Icon: Tent
+        },
         { label: 'Extra Chairs', value: totals.chairs.toLocaleString(), note: 'dozens, all orders', Icon: Armchair },
         { label: 'Extra Tables', value: totals.tables.toLocaleString(), note: 'units, all orders', Icon: LayoutGrid },
         {
@@ -182,7 +187,9 @@ export default function AdminDashboard({ venues, extrasOrders = [] }: AdminDashb
                                                             </span>
                                                         </div>
                                                         <span className={`text-sm ${isBooked ? 'text-indigo-600 font-medium' : 'text-slate-400'}`}>
-                                                            {isBooked && station.bookedBy ? station.bookedBy.name : 'Available'}
+                                                            {isBooked && station.bookedBy
+                                                                ? `${station.bookedBy.name}${station.bookedBy.reserved ? ' (reserved, not paid)' : ''}`
+                                                                : 'Available'}
                                                         </span>
                                                     </div>
                                                 );
@@ -359,6 +366,11 @@ export default function AdminDashboard({ venues, extrasOrders = [] }: AdminDashb
 
                                     <div className="space-y-4">
                                         <h4 className="text-xs font-bold text-indigo-500 uppercase tracking-wider border-b border-indigo-100 pb-2">Values & Payment</h4>
+                                        {selectedBooking.reserved && (
+                                            <p className="text-sm text-amber-900 bg-amber-50 rounded-lg px-3 py-2">
+                                                Reserved by TESA. Not paid yet.
+                                            </p>
+                                        )}
                                         <div className="space-y-3">
                                             <div className="flex justify-between text-sm">
                                                 <span className="text-slate-500">
