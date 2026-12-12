@@ -14,6 +14,9 @@
 //   plus paymentReference / metadata.paymentReference whenever Ercas sends them.
 // - Status values documented: SUCCESSFUL, CANCELLED; responseCode can be
 //   'success', 'failed' or 'pending'. Anything else is treated as "not decided yet".
+// - Seen live (2026-12-12): an abandoned checkout comes back HTTP 200 with
+//   requestSuccessful: false, responseCode "uncompleted" and status "UNCOMPLETED",
+//   with the full transaction in responseBody.
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { BookedBy, BookingRecord, Station } from '@/types/venue';
@@ -83,7 +86,16 @@ export function interpretVerifyResponse(call: VerifyCall, booking: BookingForVer
 
     const body = asRecord(call.body);
     const rb = asRecord(body?.responseBody);
-    if (!call.httpOk || !body || body.requestSuccessful !== true || !rb) {
+    if (!call.httpOk || !body || !rb) {
+        return { kind: 'pending', reason: 'ercas_error', detail: `HTTP ${call.httpStatus}` };
+    }
+    // Ercas answers an unpaid checkout with requestSuccessful: false AND the full
+    // transaction (status "UNCOMPLETED"), so a false flag alone is not an error:
+    // read the status. Only a response with no status at all counts as an error,
+    // and only requestSuccessful: true can ever make a payment count as paid.
+    const confirmedByErcas = body.requestSuccessful === true;
+    const status = String(rb.status ?? rb.transactionStatus ?? rb.paymentStatus ?? '').trim().toUpperCase();
+    if (!confirmedByErcas && !status) {
         return { kind: 'pending', reason: 'ercas_error', detail: `HTTP ${call.httpStatus}` };
     }
 
@@ -113,13 +125,17 @@ export function interpretVerifyResponse(call: VerifyCall, booking: BookingForVer
     }
 
     // --- What does Ercas say happened? ---
-    const status = String(rb.status ?? rb.transactionStatus ?? rb.paymentStatus ?? '').trim().toUpperCase();
-
     if (FAILED_STATUSES.has(status)) {
         return { kind: 'failed', status };
     }
     if (!SUCCESS_STATUSES.has(status)) {
+        // UNCOMPLETED, PENDING, …: the student may still pay, so nothing changes now.
+        // Once LOCK_TIMEOUT_MS has passed, cleanup expires the booking and frees its tents.
         return { kind: 'pending', reason: 'in_progress', detail: status || 'no status' };
+    }
+    if (!confirmedByErcas) {
+        // A "successful" status that Ercas itself doesn't vouch for: never book on it.
+        return { kind: 'pending', reason: 'ercas_error', detail: `${status} without requestSuccessful` };
     }
 
     const amount = typeof rb.amount === 'number' ? rb.amount : Number(rb.amount);

@@ -166,6 +166,38 @@ test('network error, HTTP 500, requestSuccessful=false, non-JSON all stay pendin
     assert.equal(interpretVerifyResponse({ httpOk: true, httpStatus: 200, body: null }, makeBooking(), ERCS).kind, 'pending');
 });
 
+test('SUCCESSFUL without requestSuccessful=true is never paid, and cleanup keeps the tent', () => {
+    const o = interpretVerifyResponse(ercas(verifyBody(), { requestSuccessful: false }), makeBooking(), ERCS);
+    assert.deepEqual([o.kind, o.kind === 'pending' && o.reason], ['pending', 'ercas_error']);
+});
+
+test('Ercas error with an empty responseBody (e.g. not found) is an error, not a failure', () => {
+    const notFound: VerifyCall = { httpOk: true, httpStatus: 200, body: { requestSuccessful: false, responseCode: '07', responseMessage: 'Transaction not found', responseBody: {} } };
+    const o = interpretVerifyResponse(notFound, makeBooking(), ERCS);
+    assert.deepEqual([o.kind, o.kind === 'pending' && o.reason], ['pending', 'ercas_error']);
+});
+
+test('abandoned checkout (live shape: requestSuccessful=false, UNCOMPLETED) is in progress, so cleanup can expire it', () => {
+    const uncompleted: VerifyCall = {
+        httpOk: true, httpStatus: 200,
+        body: { requestSuccessful: false, responseCode: 'uncompleted', responseMessage: 'This payment was not completed', responseBody: verifyBody({ status: 'UNCOMPLETED', paid_at: null }) },
+    };
+    const o = interpretVerifyResponse(uncompleted, makeBooking(), ERCS);
+    // expireStaleBookings skips only 'network' and 'ercas_error'; 'in_progress' goes on to planExpire.
+    assert.deepEqual([o.kind, o.kind === 'pending' && o.reason], ['pending', 'in_progress']);
+    const venues = venuesWith([lockedBy(REF, '1')]);
+    const old = makeBooking({ createdAt: NOW - LOCK_TIMEOUT_MS - 1000 });
+    assert.equal(planOutcome(old, venues, o, NOW, 'cleanup').bookingUpdate, null);
+    const s = apply(old, venues, planExpire(old, venues, NOW));
+    assert.equal(s.booking.status, 'expired');
+    assert.equal(station(s.venues, '1').status, 'available');
+});
+
+test('FAILED with requestSuccessful=false still releases (a clear failure)', () => {
+    const o = interpretVerifyResponse(ercas(verifyBody({ status: 'FAILED' }), { requestSuccessful: false }), makeBooking(), ERCS);
+    assert.equal(o.kind, 'failed');
+});
+
 test('a failure for someone else\'s transaction is a mismatch, not a failure', () => {
     const o = interpretVerifyResponse(ercas(verifyBody({ status: 'FAILED', ercs_reference: OTHER_ERCS })), makeBooking(), ERCS);
     assert.equal(o.kind, 'mismatch');
