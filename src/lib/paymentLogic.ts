@@ -179,6 +179,7 @@ export function bookedByFromBooking(booking: BookingRecord): BookedBy {
         matricNumber: booking.matricNumber,
         tentName: booking.tentName,
         department: booking.department,
+        ...(booking.kind === 'reserved' ? { reserved: true } : {}),
         rentals: { chairs: booking.chairs, tables: booking.tables },
         fees: {
             base: perTent,

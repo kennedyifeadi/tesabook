@@ -26,6 +26,8 @@ export interface BookedBy {
     matricNumber: string;
     tentName: string;
     department?: string;
+    /** Reserved by TESA for this person; not paid. */
+    reserved?: boolean;
     rentals?: {
         chairs: number;
         tables: number;
@@ -73,8 +75,11 @@ export interface Venue {
  */
 export type BookingStatus = 'pending' | 'paid' | 'needs_attention' | 'failed' | 'expired';
 
-/** A tent booking, or chairs and tables on their own (no tent). Missing = tents. */
-export type BookingKind = 'tents' | 'extras';
+/**
+ * A tent booking, chairs and tables on their own (no tent), or a tent TESA reserved
+ * for someone who has not paid (scripts/reserve-tents.ts). Missing = tents.
+ */
+export type BookingKind = 'tents' | 'extras' | 'reserved';
 
 export interface BookingRecord {
     paymentReference: string;

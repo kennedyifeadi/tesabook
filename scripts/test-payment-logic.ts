@@ -444,7 +444,21 @@ test('admin totals use the fees each booking was charged, and count orders', () 
         paymentReference: 'X', name: 'Ada', email: 'a@example.com', phone: '08012345678', matricNumber: 'U1', department: 'Civil',
         tentName: 'Ada Family', linkedTents: ['Hall A, Tent 1'], chairs: 2, tables: 1, rentalTotal: 10000, logisticsFee: 0, cleaningFee: 0, total: 10000,
     }]);
-    assert.deepEqual(totals, { bookings: 1, extrasOrders: 1, tents: 2, chairs: 3, tables: 1, revenue: 42500 });
+    assert.deepEqual(totals, { bookings: 1, extrasOrders: 1, reservedTents: 0, tents: 2, chairs: 3, tables: 1, revenue: 42500 });
+});
+
+test('a tent TESA reserved shows in the admin dashboard as reserved, with no money', () => {
+    const reserved = makeBooking({
+        kind: 'reserved', stations: ['hall-a::1'], bookedStations: ['hall-a::1'], email: '', matricNumber: '', name: 'Ada Obi',
+        chairs: 0, tables: 0, fees: { tents: 0, chairs: 0, tables: 0, logistics: 0, cleaning: 0 }, amountExpected: 0, status: 'paid',
+    });
+    const bookedBy = bookedByFromBooking(reserved);
+    assert.equal(bookedBy.reserved, true);
+    assert.equal(bookedByFromBooking(makeBooking()).reserved, undefined, 'paid bookings are not marked');
+    const [b] = groupBookings([{ name: 'Hall A', id: 'hall-a', capacity: 5, stations: [{ id: '1', status: 'booked' as const, paymentReference: REF, bookedBy }] }]);
+    assert.equal(b.reserved, true);
+    assert.equal(b.total, 0);
+    assert.deepEqual(summarizeBookings([b]), { bookings: 1, extrasOrders: 0, reservedTents: 1, tents: 1, chairs: 0, tables: 0, revenue: 0 });
 });
 
 console.log(`\nAll ${passed} tests passed.`);

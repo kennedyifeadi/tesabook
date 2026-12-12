@@ -30,12 +30,16 @@ export interface Booking {
     cleaningFee: number;
     total: number;
     bookedAt?: number;
+    /** Reserved by TESA, not paid. */
+    reserved: boolean;
 }
 
 export interface BookingTotals {
     bookings: number;
     /** Chairs-and-tables orders (no tent). */
     extrasOrders: number;
+    /** Tents reserved by TESA, not paid (included in `tents`). */
+    reservedTents: number;
     tents: number;
     chairs: number;
     tables: number;
@@ -90,6 +94,7 @@ export function groupBookings(venues: Venue[]): Booking[] {
             cleaningFee,
             total,
             bookedAt: lockedTimes.length ? Math.min(...lockedTimes) : undefined,
+            reserved: !!first.bookedBy?.reserved,
         };
     });
 }
@@ -100,11 +105,12 @@ export function summarizeBookings(bookings: Booking[], extrasOrders: ExtrasOrder
             ...acc,
             bookings: acc.bookings + 1,
             tents: acc.tents + b.tents.length,
+            reservedTents: acc.reservedTents + (b.reserved ? b.tents.length : 0),
             chairs: acc.chairs + b.chairs,
             tables: acc.tables + b.tables,
             revenue: acc.revenue + b.total,
         }),
-        { bookings: 0, extrasOrders: 0, tents: 0, chairs: 0, tables: 0, revenue: 0 }
+        { bookings: 0, extrasOrders: 0, reservedTents: 0, tents: 0, chairs: 0, tables: 0, revenue: 0 }
     );
     return extrasOrders.reduce<BookingTotals>(
         (acc, o) => ({
@@ -167,7 +173,7 @@ export function buildBookingsCsv(bookings: Booking[], formatDate: (ts?: number) 
             const isFirst = index === 0;
             const bookedBy = tent.station.bookedBy ?? booking.bookedBy;
             const row: (string | number | undefined)[] = [
-                'Tent booking',
+                booking.reserved ? 'Reserved (not paid)' : 'Tent booking',
                 tent.venueName,
                 tent.station.id,
                 bookedBy.tentName,
