@@ -41,7 +41,7 @@ export function describeError(e: unknown): string {
 }
 
 /** Builds the same email the website sends for this booking. */
-export async function buildReceipt(db: Firestore, b: BookingRecord): Promise<{ subject: string; html: string }> {
+export async function buildReceipt(db: Firestore, b: BookingRecord, notice?: string): Promise<{ subject: string; html: string }> {
     const n = await names(db);
     const extras = b.kind === 'extras';
     const html = await render(createElement(BookingReceipt, {
@@ -58,8 +58,10 @@ export async function buildReceipt(db: Firestore, b: BookingRecord): Promise<{ s
         tentName: b.tentName,
         kind: extras ? 'extras' : 'tents',
         linkedTents: (b.linkedStations ?? []).map(k => label(k, n)),
+        notice,
     }));
-    const subject = extras ? `Chairs and Tables Order Confirmed - ${b.paymentReference}` : `Booking Confirmed - ${b.paymentReference}`;
+    const base = extras ? `Chairs and Tables Order Confirmed - ${b.paymentReference}` : `Booking Confirmed - ${b.paymentReference}`;
+    const subject = notice ? `Updated: ${base}` : base;
     return { subject, html };
 }
 
@@ -71,7 +73,7 @@ export async function buildReceipt(db: Firestore, b: BookingRecord): Promise<{ s
 export async function sendReceiptFor(
     db: Firestore,
     ref: string,
-    opts: { force?: boolean; check?: (b: BookingRecord & Record<string, unknown>) => string | null } = {}
+    opts: { force?: boolean; check?: (b: BookingRecord & Record<string, unknown>) => string | null; notice?: string } = {}
 ): Promise<ReceiptResult> {
     const docRef = db.collection(BOOKINGS_COLLECTION).doc(ref);
     const claimedAt = Date.now();
@@ -98,7 +100,7 @@ export async function sendReceiptFor(
         const key = process.env.RESEND_API_KEY;
         if (!key) throw new Error('RESEND_API_KEY is not set');
         resend ??= new Resend(key);
-        const { subject, html } = await buildReceipt(db, booking);
+        const { subject, html } = await buildReceipt(db, booking, opts.notice);
         const { error } = await resend.emails.send({
             from: process.env.EMAIL_FROM || 'TESA Convocation <receipts@bookings.tesaui.org>',
             to: [booking.email],

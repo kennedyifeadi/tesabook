@@ -31,6 +31,11 @@ interface BookingReceiptProps {
     kind?: 'tents' | 'extras';
     /** Chairs-and-tables order: the tents it goes to. */
     linkedTents?: string[];
+    /**
+     * Set only when TESA changes a booking after payment (e.g. a tent move):
+     * shown in a highlighted box above the details. The website never sets it.
+     */
+    notice?: string;
 }
 
 // Defaults are neutral: the real email always passes every value from src/lib/email.tsx.
@@ -48,6 +53,7 @@ export const BookingReceipt = ({
     tentName = "",
     kind = 'tents',
     linkedTents = [],
+    notice,
 }: BookingReceiptProps) => {
     const isExtras = kind === 'extras';
     // Older bookings charged logistics and cleaning as one fee; chairs-and-tables orders pay neither.
@@ -55,7 +61,7 @@ export const BookingReceipt = ({
     return (
         <Html>
             <Head />
-            <Preview>{isExtras ? 'Your chairs and tables order for the TESA Induction is confirmed.' : 'Your booking for the TESA Induction is confirmed.'}</Preview>
+            <Preview>{notice ?? (isExtras ? 'Your chairs and tables order for the TESA Induction is confirmed.' : 'Your booking for the TESA Induction is confirmed.')}</Preview>
             <Tailwind
                 config={{
                     theme: {
@@ -89,6 +95,13 @@ export const BookingReceipt = ({
                                 ? 'Thank you for ordering more chairs and tables for the TESA Induction. Your payment has been processed successfully.'
                                 : 'Thank you for booking your tent(s) for the TESA Induction. Your payment has been processed successfully.'}
                         </Text>
+                        {notice && (
+                            <Section className="mt-[16px] p-[16px] bg-amber-50 border border-solid border-amber-200 rounded">
+                                <Text className="m-0 text-[14px] leading-[22px] text-black">
+                                    <strong>Update:</strong> {notice}
+                                </Text>
+                            </Section>
+                        )}
 
                         <Section className="mt-[32px] mb-[32px] p-[20px] bg-gray-50 rounded">
                             <Text className="m-0 text-[12px] text-gray-500 uppercase tracking-widest">
