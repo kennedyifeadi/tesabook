@@ -24,15 +24,12 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cert, initializeApp } from 'firebase-admin/app';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
-import { createElement } from 'react';
-import { render } from '@react-email/render';
-import { Resend } from 'resend';
-import BookingReceipt from '../src/emails/BookingReceipt';
 import { STATION_HOLDS_COLLECTION, SECTIONS_COLLECTION, type HoldMap } from '../src/lib/stationData';
 import { isSaneEmail, normalizePhone, PAYMENT_REFERENCE_RE } from '../src/lib/paymentLogic';
 import { normalizeEmail, normalizeMatric } from '../src/lib/bookingLimit';
 import { CHAIR_PRICE_PER_DOZEN, CLEANING_FEE, LOGISTICS_FEE, TABLE_PRICE, TENT_PRICE, bookingTotal } from '../src/utils/pricing';
 import type { BookingRecord } from '../src/types/venue';
+import { sendReceiptFor } from './receiptMail';
 
 const BOOKINGS_COLLECTION = 'bookings';
 const APPLY = process.argv.includes('--apply');
@@ -91,7 +88,7 @@ function readDetails(): Details {
 async function main() {
     if (RECEIPT_REF) {
         const app = init();
-        await sendReceiptFor(getFirestore(app), RECEIPT_REF, FORCE);
+        await sendOfflineReceipt(getFirestore(app), RECEIPT_REF, FORCE);
         return;
     }
     const d = readDetails();
@@ -194,69 +191,20 @@ async function main() {
     console.log(`\nWritten. The hold document as it was before is in ${backup}.`);
 
     if (!SEND) return;
-    await sendReceiptFor(db, newRef, false);
+    await sendOfflineReceipt(db, newRef, false);
 }
 
-/**
- * Emails the normal "Booking Confirmed" receipt for a paid offline booking.
- * The HTML is rendered with the project's own React (resend's bundled renderer
- * crashes on it outside Next.js), then handed to Resend as plain HTML.
- * Refuses if a receipt is already marked as sent, unless force is set.
- */
-async function sendReceiptFor(db: Firestore, ref: string, force: boolean) {
-    const docRef = db.collection(BOOKINGS_COLLECTION).doc(ref);
-    const claimedAt = Date.now();
-    const b = await db.runTransaction(async tx => {
-        const snap = await tx.get(docRef);
-        if (!snap.exists) throw new Error(`No booking ${ref}`);
-        const booking = snap.data() as BookingRecord & { paidOffline?: boolean };
-        if (booking.status !== 'paid' || !booking.paidOffline) throw new Error(`${ref} is not a paid offline booking.`);
-        if (booking.receiptSentAt && !force) throw new Error(`${ref} already has a receipt marked as sent (${new Date(booking.receiptSentAt).toISOString()}). Add --force to send again.`);
-        tx.update(docRef, { receiptSentAt: claimedAt, updatedAt: claimedAt });
-        return booking;
+/** Emails the receipt of a paid offline booking; exits with an error if it fails. */
+async function sendOfflineReceipt(db: Firestore, ref: string, force: boolean) {
+    const res = await sendReceiptFor(db, ref, {
+        force,
+        check: b => (b.paidOffline ? null : `${ref} is not an offline booking; use send-missing-receipts.ts for online ones.`),
     });
-
-    let failure: unknown = null;
-    try {
-        const key = process.env.RESEND_API_KEY;
-        if (!key) throw new Error('RESEND_API_KEY is not set');
-        const names = new Map((await db.collection(SECTIONS_COLLECTION).get()).docs.map(d => [d.id, String(d.get('name') ?? d.id)]));
-        const labels = (b.bookedStations ?? []).map(k => { const [slug, id] = k.split('::'); return `${names.get(slug) ?? slug} - Tent ${id}`; });
-        const html = await render(createElement(BookingReceipt, {
-            customerName: b.name,
-            bookingDetails: labels,
-            transactionRef: b.paymentReference,
-            amount: b.amountPaid ?? b.amountExpected,
-            date: new Date(b.confirmedAt ?? b.createdAt).toLocaleDateString('en-NG'),
-            chairs: b.chairs,
-            tables: b.tables,
-            baseFee: b.fees.tents,
-            logisticsFee: b.fees.logistics,
-            cleaningFee: b.fees.cleaning ?? 0,
-            tentName: b.tentName,
-            kind: 'tents',
-        }));
-        const { error } = await new Resend(key).emails.send({
-            from: process.env.EMAIL_FROM || 'TESA Convocation <bookings@tesaui.org>',
-            to: [b.email],
-            subject: `Booking Confirmed - ${b.paymentReference}`,
-            html,
-        });
-        if (error) failure = error;
-    } catch (e) {
-        failure = e;
-    }
-    if (failure === null) {
+    if (res.ok) {
         console.log(`Receipt emailed for ${ref}.`);
         return;
     }
-    // The booking stands; only the email failed. Release the guard so it can be sent again.
-    await db.runTransaction(async tx => {
-        const snap = await tx.get(docRef);
-        if (snap.get('receiptSentAt') === claimedAt) tx.update(docRef, { receiptSentAt: null, updatedAt: Date.now() });
-    });
-    const msg = failure instanceof Error ? failure.message : typeof failure === 'object' ? JSON.stringify(failure) : String(failure);
-    console.log(`Receipt NOT sent for ${ref}: ${msg}`);
+    console.log(`Receipt NOT sent for ${ref}: ${res.error}`);
     console.log(`Retry with: npx tsx --env-file=.env.local scripts/record-offline-payment.ts --receipt ${ref}`);
     process.exit(1);
 }
